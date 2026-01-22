@@ -1,5 +1,5 @@
 # dataset
-the dataset can be found [here](https://drive.google.com/drive/folders/1cUiWKWdU7CQoh67a-ucyb-Na1lSwWjKH?usp=drive_link). it's comprsided of:
+the dataset can be found [here](https://drive.google.com/drive/folders/194NMd0PC7auKNxHdCTW2ddZ0h08lNzf6?usp=drive_link). it's comprsided of:
 - ~3.9 million small molecular structures (atom types, coordinates and an isomer dictionary)
 - their SMILES and SELFIES descriptors
 - chirality, symmetry planes counts and symmetry point groups
