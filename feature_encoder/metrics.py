@@ -15,9 +15,8 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from sklearn.metrics import (
     accuracy_score, f1_score, recall_score,
-    average_precision_score
+    matthews_corrcoef
 )
-from sklearn.preprocessing import label_binarize
 
 # --- Helper Functions for Metrics ---
 def classification_accuracy(logits: torch.Tensor, targets: torch.Tensor) -> float:
@@ -150,11 +149,11 @@ def compute_classification_metrics(
     Args:
         predictions: Predicted class indices (shape: N)
         targets: True class indices (shape: N)
-        probabilities: Class probabilities for AUPRC (shape: N, num_classes), optional
+        probabilities: Class probabilities (unused, kept for API compatibility)
         num_classes: Number of classes (auto-detected if None)
 
     Returns:
-        Dictionary with metrics: accuracy, macro_f1, weighted_f1, macro_recall, auprc
+        Dictionary with metrics: accuracy, macro_f1, weighted_f1, macro_recall, weighted_recall, mcc
     """
     if num_classes is None:
         num_classes = max(predictions.max(), targets.max()) + 1
@@ -172,25 +171,12 @@ def compute_classification_metrics(
     metrics["macro_recall"] = recall_score(targets, predictions, average='macro', zero_division=0.0)
     metrics["weighted_recall"] = recall_score(targets, predictions, average='weighted', zero_division=0.0)
 
-    # AUPRC (requires probabilities)
-    if probabilities is not None:
-        try:
-            # For binary classification (num_classes=2), compute directly
-            # For multi-class, use macro average over one-hot encoded targets
-            if num_classes == 2:
-                # Binary: use positive class probabilities (no 'average' parameter needed)
-                metrics["auprc"] = average_precision_score(
-                    targets, probabilities[:, 1]
-                )
-            else:
-                # Multi-class: one-hot encode targets and compute macro AUPRC
-                targets_onehot = label_binarize(targets, classes=range(num_classes))
-                metrics["auprc"] = average_precision_score(
-                    targets_onehot, probabilities, average='macro'
-                )
-        except Exception as e:
-            # If AUPRC computation fails (e.g., missing classes), set to 0
-            metrics["auprc"] = 0.0
+    # MCC (Matthews Correlation Coefficient) - robust to class imbalance
+    try:
+        metrics["mcc"] = matthews_corrcoef(targets, predictions)
+    except Exception as e:
+        # If MCC computation fails (e.g., all predictions same class), set to 0
+        metrics["mcc"] = 0.0
 
     return metrics
 

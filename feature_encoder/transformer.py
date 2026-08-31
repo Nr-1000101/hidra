@@ -32,6 +32,7 @@ import random
 from pathlib import Path
 
 import h5py
+import numpy as np
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, random_split
@@ -44,10 +45,56 @@ from metrics import FocalLoss, compute_class_weights
 from early_stopping import EarlyStoppingMonitor
 from training import train_one_epoch, evaluate
 
-# Reproducibility
-RANDOM_SEED = 42
-torch.manual_seed(RANDOM_SEED)
-random.seed(RANDOM_SEED)
+# Reproducibility: seed is set in main() via --seed argument
+
+
+def compute_combined_metric(property_metrics, property_configs):
+    """Compute a combined validation metric for multi-property training.
+
+    Combines classification and regression metrics into a single score (higher is better).
+    Uses **equal weights** for all properties (validation metrics are already normalized).
+
+    For classification:
+        - Binary (2 classes): uses MCC (range -1 to 1), normalized to [0, 1]
+        - Multi-class: uses macro_F1 (range 0 to 1)
+
+    For regression:
+        - Converts RMSE to score: 1 / (1 + RMSE), range (0, 1], higher is better
+
+    Args:
+        property_metrics: Dict of {prop_name: {metric_name: value, ...}}
+        property_configs: List of property config dicts with 'name', 'task', 'num_classes'
+
+    Returns:
+        Tuple of (combined_score, component_scores_dict)
+        combined_score: float in range [0, 1], higher is better
+        component_scores_dict: {prop_name: normalized_score} for logging
+    """
+    scores = {}
+
+    for prop_cfg in property_configs:
+        prop_name = prop_cfg["name"]
+        metrics = property_metrics.get(prop_name, {})
+
+        if prop_cfg["task"] == "classification":
+            num_classes = prop_cfg.get("num_classes", 2)
+            if num_classes == 2:
+                # Binary: use MCC, normalize from [-1, 1] to [0, 1]
+                mcc = metrics.get("mcc", 0.0)
+                scores[prop_name] = (mcc + 1.0) / 2.0  # Maps -1->0, 0->0.5, 1->1
+            else:
+                # Multi-class: use macro_F1 (already 0-1)
+                scores[prop_name] = metrics.get("macro_f1", 0.0)
+        else:
+            # Regression: convert RMSE to score (higher is better)
+            rmse = metrics.get("rmse", float("inf"))
+            scores[prop_name] = 1.0 / (1.0 + rmse)  # Maps 0->1, inf->0
+
+    # Equal weights: simple average
+    combined = sum(scores.values()) / len(scores) if scores else 0.0
+
+    return combined, scores
+
 
 # --- Main Training Script ---
 def main():
@@ -177,7 +224,7 @@ def main():
         "--resume_from",
         type=str,
         default=None,
-        help="Path to checkpoint file (best_model.pt) to resume training from (default: None = train from scratch)"
+        help="Path to checkpoint file (last_checkpoint.pt or best_model.pt) to resume training from (default: None = train from scratch)"
     )
     parser.add_argument(
         "--additional_epochs",
@@ -192,7 +239,40 @@ def main():
         choices=["continue", "restart"],
         help="OneCycleLR resume behavior: 'continue' = preserve exact schedule state, 'restart' = create new schedule for remaining epochs (default: restart)"
     )
+    parser.add_argument(
+        "--keep_last_checkpoint",
+        action="store_true",
+        default=True,
+        help="Keep last_checkpoint.pt after successful training completion (default: True). Use --no-keep_last_checkpoint to remove it."
+    )
+    parser.add_argument(
+        "--no-keep_last_checkpoint",
+        dest="keep_last_checkpoint",
+        action="store_false",
+        help="Remove last_checkpoint.pt after successful training completion"
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="Random seed for reproducibility (default: 42)"
+    )
+    parser.add_argument(
+        "--eval_test_during_training",
+        action="store_true",
+        default=False,
+        help="Evaluate on test set every epoch during training to monitor overfitting (default: False)"
+    )
     args = parser.parse_args()
+
+    # Set random seeds for reproducibility
+    torch.manual_seed(args.seed)
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed(args.seed)
+        torch.cuda.manual_seed_all(args.seed)
+    print(f"Random seed: {args.seed}")
 
     device = torch.device(
         args.device if args.device is not None 
@@ -201,7 +281,10 @@ def main():
     print("Using device:", device)
 
     # Initialize tokenizer
-    vocab_file = f"mol3d_data/{args.mode}_vocab.json"
+    # Try both relative paths (from feature_encoder/ and from repo root)
+    vocab_file = f"../mol3d_data/{args.mode}_vocab.json"
+    if not os.path.exists(vocab_file):
+        vocab_file = f"mol3d_data/{args.mode}_vocab.json"
     if args.mode == "smiles":
         tokenizer = SmilesTokenizer(vocab_file)
     else:
@@ -218,8 +301,12 @@ def main():
     all_symmetry_planes = []
     all_point_groups = []
     
-    with open("mol3d_data/underrepresented_data.json", "r") as f:
-        underrep = json.load(f)
+    # Try both relative paths (from feature_encoder/ and from repo root)
+    label_specs_file = "../mol3d_data/label_specs.json"
+    if not os.path.exists(label_specs_file):
+        label_specs_file = "mol3d_data/label_specs.json"
+    with open(label_specs_file, "r") as f:
+        label_specs = json.load(f)
     
     for feat_file in args.feat_files:
         with h5py.File(feat_file, "r") as f:
@@ -228,20 +315,20 @@ def main():
             # Point groups with "Other" mapping
             for pg in f["point_groups"][:]:
                 pg_str = pg.decode("utf-8")
-                if pg_str in underrep["point_groups"]:
+                if pg_str in label_specs["point_groups"]:
                     all_point_groups.append("Other")
                 else:
                     all_point_groups.append(pg_str)
-            
+
             # Symmetry planes with binning
             for sp in f["symmetry_planes"][:]:
                 sp_int = int(sp)
-                thresh = underrep["symmetry_planes"]
+                thresh = label_specs["symmetry_planes"]
                 all_symmetry_planes.append(str(sp_int) if sp_int < thresh else f"{thresh}+")
-            
+
             # Ring counts with binning
             for rc in f["nrings"][:]:
-                thresh = underrep["nrings"]
+                thresh = label_specs["nrings"]
                 all_ring_counts.append(str(rc) if rc < thresh else f"{thresh}+")
     
     label_encoder.fit("dimension", all_dimensions)
@@ -260,6 +347,7 @@ def main():
         args.feat_files,
         tokenizer,
         label_encoder,
+        label_specs_file=label_specs_file,
         mode=args.mode,
         max_len=args.max_len,
         max_molecules=args.max_molecules
@@ -318,55 +406,98 @@ def main():
         if prop not in all_property_info:
             raise ValueError(f"Unknown property: {prop}. Valid properties: {list(all_property_info.keys())}")
 
-    # Determine default attachment block (last block if not specified)
-    # Block indices are 0-indexed, so last block is n_encoder_blocks - 1
-    default_attach_block = args.attach_at_block if args.attach_at_block is not None else args.n_encoder_blocks - 1
+    # Check if resuming from checkpoint - if so, load property configs from checkpoint
+    # This ensures architecture (especially cross-attention) matches the checkpoint
+    if args.resume_from is not None:
+        if not os.path.exists(args.resume_from):
+            raise FileNotFoundError(f"Checkpoint file not found: {args.resume_from}")
 
-    # Parse per-property attachment blocks
-    property_attach_map = {}
-    for mapping in args.property_attach_blocks:
-        if ':' not in mapping:
-            raise ValueError(f"Invalid property_attach_blocks format: '{mapping}'. Expected 'property:block' (e.g., dimension:0)")
-        prop_name, block_str = mapping.split(':', 1)
-        try:
-            block_idx = int(block_str)
-        except ValueError:
-            raise ValueError(f"Invalid block index in '{mapping}'. Expected integer after colon.")
+        print(f"\nLoading checkpoint architecture from: {args.resume_from}")
+        checkpoint_temp = torch.load(args.resume_from, map_location="cpu")
 
-        # Validate block index is within valid range
-        if block_idx < 0 or block_idx >= args.n_encoder_blocks:
-            raise ValueError(
-                f"Property '{prop_name}' has attach block {block_idx}, "
-                f"but must be in range [0, {args.n_encoder_blocks - 1}]"
-            )
+        # Use property_configs from checkpoint to ensure exact architecture match
+        if "property_configs" in checkpoint_temp:
+            property_configs = checkpoint_temp["property_configs"]
 
-        property_attach_map[prop_name] = block_idx
+            # Extract properties and cross-attention flag from checkpoint
+            checkpoint_properties = [cfg["name"] for cfg in property_configs]
+            checkpoint_cross_attn = any(cfg.get("use_cross_attention", False) for cfg in property_configs)
 
-    # Build property configs for selected properties
-    # Each config specifies: task type, attachment point, cross-attention flag, num_classes (if classification)
-    property_configs = []
-    for i, prop_name in enumerate(args.properties):
-        prop_info = all_property_info[prop_name]
+            print(f"  Checkpoint properties: {checkpoint_properties}")
+            print(f"  Checkpoint cross-attention: {checkpoint_cross_attn}")
 
-        # Use per-property attachment if specified, otherwise use default
-        attach_block = property_attach_map.get(prop_name, default_attach_block)
+            # Override args with checkpoint values if they differ (with warnings)
+            if set(args.properties) != set(checkpoint_properties) or args.properties != checkpoint_properties:
+                print(f"  Warning: Overriding --properties with checkpoint properties: {checkpoint_properties}")
+                args.properties = checkpoint_properties
 
-        config = {
-            "name": prop_name,
-            "task": prop_info["task"],  # "classification" or "regression"
-            "attach_at_block": attach_block,  # Which encoder block output to attach head to
-            "use_cross_attention": args.enable_cross_attention  # Whether to embed prediction for feedback
-        }
-        if "num_classes" in prop_info:
-            config["num_classes"] = prop_info["num_classes"]  # Only for classification tasks
-        property_configs.append(config)
+            if args.enable_cross_attention != checkpoint_cross_attn:
+                print(f"  Warning: Overriding --enable_cross_attention={args.enable_cross_attention} with checkpoint value: {checkpoint_cross_attn}")
+                args.enable_cross_attention = checkpoint_cross_attn
+        else:
+            raise ValueError("Checkpoint does not contain property_configs - cannot resume safely")
 
-    print(f"\nTraining properties: {args.properties}")
-    print(f"Encoder blocks: {args.n_encoder_blocks}")
-    print(f"Default attachment block: {default_attach_block}")
-    if property_attach_map:
-        print(f"Per-property attachments: {property_attach_map}")
-    print(f"Cross-attention enabled: {args.enable_cross_attention}")
+        del checkpoint_temp  # Free memory
+
+        # Display configuration from checkpoint
+        default_attach_block = args.attach_at_block if args.attach_at_block is not None else args.n_encoder_blocks - 1
+        property_attach_map = {cfg["name"]: cfg["attach_at_block"] for cfg in property_configs}
+
+        print(f"\nTraining properties (from checkpoint): {args.properties}")
+        print(f"Encoder blocks: {args.n_encoder_blocks}")
+        print(f"Property attachments (from checkpoint): {property_attach_map}")
+        print(f"Cross-attention enabled (from checkpoint): {args.enable_cross_attention}")
+    else:
+        # Build property configs from scratch for new training
+        # Determine default attachment block (last block if not specified)
+        # Block indices are 0-indexed, so last block is n_encoder_blocks - 1
+        default_attach_block = args.attach_at_block if args.attach_at_block is not None else args.n_encoder_blocks - 1
+
+        # Parse per-property attachment blocks
+        property_attach_map = {}
+        for mapping in args.property_attach_blocks:
+            if ':' not in mapping:
+                raise ValueError(f"Invalid property_attach_blocks format: '{mapping}'. Expected 'property:block' (e.g., dimension:0)")
+            prop_name, block_str = mapping.split(':', 1)
+            try:
+                block_idx = int(block_str)
+            except ValueError:
+                raise ValueError(f"Invalid block index in '{mapping}'. Expected integer after colon.")
+
+            # Validate block index is within valid range
+            if block_idx < 0 or block_idx >= args.n_encoder_blocks:
+                raise ValueError(
+                    f"Property '{prop_name}' has attach block {block_idx}, "
+                    f"but must be in range [0, {args.n_encoder_blocks - 1}]"
+                )
+
+            property_attach_map[prop_name] = block_idx
+
+        # Build property configs for selected properties
+        # Each config specifies: task type, attachment point, cross-attention flag, num_classes (if classification)
+        property_configs = []
+        for i, prop_name in enumerate(args.properties):
+            prop_info = all_property_info[prop_name]
+
+            # Use per-property attachment if specified, otherwise use default
+            attach_block = property_attach_map.get(prop_name, default_attach_block)
+
+            config = {
+                "name": prop_name,
+                "task": prop_info["task"],  # "classification" or "regression"
+                "attach_at_block": attach_block,  # Which encoder block output to attach head to
+                "use_cross_attention": args.enable_cross_attention  # Whether to embed prediction for feedback
+            }
+            if "num_classes" in prop_info:
+                config["num_classes"] = prop_info["num_classes"]  # Only for classification tasks
+            property_configs.append(config)
+
+        print(f"\nTraining properties: {args.properties}")
+        print(f"Encoder blocks: {args.n_encoder_blocks}")
+        print(f"Default attachment block: {default_attach_block}")
+        if property_attach_map:
+            print(f"Per-property attachments: {property_attach_map}")
+        print(f"Cross-attention enabled: {args.enable_cross_attention}")
 
     # Create model
     model = HierarchicalTransformer(
@@ -408,11 +539,7 @@ def main():
     best_val_metric_init = float('inf') if len(property_configs) == 1 and property_configs[0]["task"] == "regression" else 0.0
 
     if args.resume_from is not None:
-        import os
-        if not os.path.exists(args.resume_from):
-            raise FileNotFoundError(f"Checkpoint file not found: {args.resume_from}")
-
-        print(f"\nLoading checkpoint from: {args.resume_from}")
+        print(f"\nLoading checkpoint weights and optimizer state from: {args.resume_from}")
         checkpoint = torch.load(args.resume_from, map_location=device)
 
         # Validate checkpoint compatibility
@@ -476,9 +603,9 @@ def main():
         if prop_cfg["task"] == "classification":
             num_classes = prop_cfg["num_classes"]
             if num_classes == 2:
-                # Binary: maximize AUPRC
-                best_val_metric = best_val_metric_init if args.resume_from else 0.0
-                best_metric_name = "val_AUPRC"
+                # Binary: maximize MCC (robust to class imbalance)
+                best_val_metric = best_val_metric_init if args.resume_from else -1.0
+                best_metric_name = "val_MCC"
                 maximize_metric = True
             else:
                 # Multi-class: maximize macro_F1
@@ -491,10 +618,10 @@ def main():
             best_metric_name = "val_RMSE"
             maximize_metric = False
     else:
-        # Multiple properties: use RMSE for now (backward compatible)
-        best_val_metric = best_val_metric_init if args.resume_from else float("inf")
-        best_metric_name = "val_RMSE"
-        maximize_metric = False
+        # Multiple properties: use combined metric (weighted average of normalized scores)
+        best_val_metric = best_val_metric_init if args.resume_from else 0.0
+        best_metric_name = "val_combined"
+        maximize_metric = True
 
     # Compute class weights for imbalanced classification tasks
     print(f"\nComputing class weights for imbalanced classification (loss_fn: {args.loss_fn})...")
@@ -609,11 +736,49 @@ def main():
         min_delta=1e-4
     )
 
+    # Load early stopping state if resuming
+    if args.resume_from is not None and "early_stopping_state_dict" in checkpoint:
+        early_stopping.load_state_dict(checkpoint["early_stopping_state_dict"])
+        print(f"  Loaded early stopping state from checkpoint")
+        print(f"    Best metric: {early_stopping.best_metric:.4f} at epoch {early_stopping.best_epoch}")
+        print(f"    Epochs without improvement: {early_stopping.epochs_without_improvement}")
+        print(f"    Overfit counter: {early_stopping.overfit_counter}")
+
     print(f"\nEarly stopping configuration:")
     print(f"  Plateau patience: {args.early_stop_patience} epochs (0=disabled)")
     print(f"  Overfit patience: {args.early_stop_overfit_patience} epochs (0=disabled)")
     print(f"  Warmup period: {args.early_stop_warmup} epochs (instability checks)")
     print(f"  Instability threshold: {args.early_stop_instability_threshold}× std deviation")
+
+    # Initialize training history CSV
+    import csv
+    history_path = os.path.join(args.save_dir, "training_history.csv")
+    # Build header based on properties and their task types
+    history_header = ["epoch", "train_loss", "val_loss", "val_rmse", "lr"]
+    # Add combined metric column for multi-property training
+    if len(property_configs) > 1:
+        history_header.append("val_combined")
+    for prop_cfg in property_configs:
+        prop_name = prop_cfg["name"]
+        if prop_cfg["task"] == "classification":
+            history_header.extend([f"{prop_name}_val_acc", f"{prop_name}_val_f1", f"{prop_name}_val_mcc"])
+            if args.eval_test_during_training:
+                history_header.extend([f"{prop_name}_test_acc", f"{prop_name}_test_f1", f"{prop_name}_test_mcc"])
+        else:  # regression
+            history_header.extend([f"{prop_name}_val_rmse", f"{prop_name}_val_mae"])
+            if args.eval_test_during_training:
+                history_header.extend([f"{prop_name}_test_rmse", f"{prop_name}_test_mae"])
+        # Add normalized score for combined metric (multi-property only)
+        if len(property_configs) > 1:
+            history_header.append(f"{prop_name}_val_score")
+
+    # Write header if starting fresh, or append if resuming
+    write_header = (start_epoch == 1) or not os.path.exists(history_path)
+    history_file = open(history_path, "a" if not write_header else "w", newline="")
+    history_writer = csv.DictWriter(history_file, fieldnames=history_header)
+    if write_header:
+        history_writer.writeheader()
+        history_file.flush()
 
     print("\nStarting training...")
     for epoch in range(start_epoch, args.epochs + 1):
@@ -678,27 +843,99 @@ def main():
             if task == "classification":
                 # Show comprehensive classification metrics
                 if num_classes == 2:
-                    # Binary: show AUPRC, macro_F1
-                    print(f"    {prop_name:20s}: AUPRC={metrics.get('auprc', 0):.4f}, macro_F1={metrics.get('macro_f1', 0):.4f}, acc={metrics['accuracy']:.2f}%")
+                    # Binary: show MCC, macro_F1
+                    print(f"    {prop_name:20s}: MCC={metrics.get('mcc', 0):.4f}, macro_F1={metrics.get('macro_f1', 0):.4f}, acc={metrics['accuracy']:.2f}%")
                 else:
                     # Multi-class: show macro_F1, weighted_F1, macro_recall
                     print(f"    {prop_name:20s}: macro_F1={metrics.get('macro_f1', 0):.4f}, w_F1={metrics.get('weighted_f1', 0):.4f}, m_recall={metrics.get('macro_recall', 0):.4f}, acc={metrics['accuracy']:.2f}%")
             else:  # regression
                 print(f"    {prop_name:20s}: rmse={metrics['rmse']:.4f}, mae={metrics['mae']:.4f}")
 
-        # Get current validation metric for model selection
+        # Optional: Evaluate on test set during training to monitor overfitting
+        if args.eval_test_during_training:
+            test_mse_epoch, test_rmse_epoch, test_property_metrics_epoch = evaluate(
+                model, test_loader, device, property_configs, bf16=True,
+                class_weights=class_weights,
+                compute_confusion=False,
+                task_loss_weights=task_loss_weights
+            )
+            print("  Test metrics per property (overfitting monitor):")
+            for prop_name, metrics in test_property_metrics_epoch.items():
+                # Find task type
+                task = None
+                num_classes = None
+                for prop_cfg in property_configs:
+                    if prop_cfg["name"] == prop_name:
+                        task = prop_cfg["task"]
+                        num_classes = prop_cfg.get("num_classes", None)
+                        break
+
+                if task == "classification":
+                    if num_classes == 2:
+                        print(f"    {prop_name:20s}: MCC={metrics.get('mcc', 0):.4f}, macro_F1={metrics.get('macro_f1', 0):.4f}, acc={metrics['accuracy']:.2f}%")
+                    else:
+                        print(f"    {prop_name:20s}: macro_F1={metrics.get('macro_f1', 0):.4f}, w_F1={metrics.get('weighted_f1', 0):.4f}, m_recall={metrics.get('macro_recall', 0):.4f}, acc={metrics['accuracy']:.2f}%")
+                else:
+                    print(f"    {prop_name:20s}: rmse={metrics['rmse']:.4f}, mae={metrics['mae']:.4f}")
+
+        # Get current validation metric for model selection (compute before history logging)
         if len(property_configs) == 1:
             prop_name = property_configs[0]["name"]
             if property_configs[0]["task"] == "classification":
                 num_classes = property_configs[0]["num_classes"]
                 if num_classes == 2:
-                    current_val_metric = val_property_metrics[prop_name].get("auprc", 0.0)
+                    current_val_metric = val_property_metrics[prop_name].get("mcc", 0.0)
                 else:
                     current_val_metric = val_property_metrics[prop_name].get("macro_f1", 0.0)
             else:
                 current_val_metric = val_rmse
         else:
-            current_val_metric = val_rmse
+            # Multiple properties: use combined metric (equal-weighted average)
+            current_val_metric, component_scores = compute_combined_metric(
+                val_property_metrics, property_configs
+            )
+            # Print component scores for transparency
+            print(f"  Combined metric: {current_val_metric:.4f} (equal-weighted avg of {len(component_scores)} properties)")
+            for prop_name, score in component_scores.items():
+                print(f"    {prop_name:20s}: score={score:.4f}")
+
+        # Write training history row
+        current_lr = optimizer.param_groups[0]["lr"]
+        history_row = {
+            "epoch": epoch,
+            "train_loss": train_loss,
+            "val_loss": val_mse,
+            "val_rmse": val_rmse,
+            "lr": current_lr,
+        }
+        # Add combined metric and per-property scores for multi-property training
+        if len(property_configs) > 1:
+            history_row["val_combined"] = current_val_metric
+            for prop_name, score in component_scores.items():
+                history_row[f"{prop_name}_val_score"] = score
+        # Get test metrics dict (may not exist if eval_test_during_training is False)
+        test_metrics_dict = test_property_metrics_epoch if args.eval_test_during_training else {}
+        for prop_cfg in property_configs:
+            prop_name = prop_cfg["name"]
+            val_m = val_property_metrics.get(prop_name, {})
+            if prop_cfg["task"] == "classification":
+                history_row[f"{prop_name}_val_acc"] = val_m.get("accuracy", 0)
+                history_row[f"{prop_name}_val_f1"] = val_m.get("macro_f1", 0)
+                history_row[f"{prop_name}_val_mcc"] = val_m.get("mcc", 0)
+                if args.eval_test_during_training:
+                    test_m = test_metrics_dict.get(prop_name, {})
+                    history_row[f"{prop_name}_test_acc"] = test_m.get("accuracy", 0)
+                    history_row[f"{prop_name}_test_f1"] = test_m.get("macro_f1", 0)
+                    history_row[f"{prop_name}_test_mcc"] = test_m.get("mcc", 0)
+            else:  # regression
+                history_row[f"{prop_name}_val_rmse"] = val_m.get("rmse", 0)
+                history_row[f"{prop_name}_val_mae"] = val_m.get("mae", 0)
+                if args.eval_test_during_training:
+                    test_m = test_metrics_dict.get(prop_name, {})
+                    history_row[f"{prop_name}_test_rmse"] = test_m.get("rmse", 0)
+                    history_row[f"{prop_name}_test_mae"] = test_m.get("mae", 0)
+        history_writer.writerow(history_row)
+        history_file.flush()
 
         # Step ReduceLROnPlateau scheduler (steps per epoch based on validation metric)
         if scheduler is not None and args.scheduler == "plateau":
@@ -739,13 +976,14 @@ def main():
                     "epochs": args.epochs,
                     "warmup_pct": args.warmup_pct,
                     "n_encoder_blocks": args.n_encoder_blocks,
+                    "seed": args.seed,
                 }
             }
             if scheduler is not None:
                 checkpoint["scheduler_state_dict"] = scheduler.state_dict()
+            checkpoint["early_stopping_state_dict"] = early_stopping.state_dict()
 
             # Save to specified directory (creates directory if needed)
-            import os
             os.makedirs(args.save_dir, exist_ok=True)
             model_path = os.path.join(args.save_dir, "best_model.pt")
             torch.save(checkpoint, model_path)
@@ -774,14 +1012,104 @@ def main():
                 "epochs": args.epochs,
                 "warmup_pct": args.warmup_pct,
                 "n_encoder_blocks": args.n_encoder_blocks,
+                "seed": args.seed,
             }
         }
         if scheduler is not None:
             last_checkpoint["scheduler_state_dict"] = scheduler.state_dict()
+        last_checkpoint["early_stopping_state_dict"] = early_stopping.state_dict()
 
         os.makedirs(args.save_dir, exist_ok=True)
         last_checkpoint_path = os.path.join(args.save_dir, "last_checkpoint.pt")
         torch.save(last_checkpoint, last_checkpoint_path)
+
+    # Close training history file
+    history_file.close()
+    print(f"\nTraining history saved to: {history_path}")
+
+    # Reload best model for final test evaluation (if last epoch is worse than best)
+    best_model_path = os.path.join(args.save_dir, "best_model.pt")
+    if os.path.exists(best_model_path):
+        best_checkpoint = torch.load(best_model_path, map_location=device)
+        best_epoch = best_checkpoint.get('epoch', 'unknown')
+        best_metric_from_ckpt = best_checkpoint.get('best_val_metric', best_val_metric)
+
+        # Check if current_val_metric exists (may not if training broke on first epoch)
+        try:
+            last_metric = current_val_metric
+            last_epoch_num = epoch
+        except NameError:
+            # Training broke before any validation, use best model
+            print(f"\n{'='*70}")
+            print(f"MODEL SELECTION FOR FINAL TEST EVALUATION")
+            print(f"{'='*70}")
+            print(f"  Best model:  epoch {best_epoch}, {best_metric_name}={best_metric_from_ckpt:.4f}")
+            print(f"  Last epoch:  No validation completed (training broke early)")
+            print(f"  -> Loading best model")
+            model.load_state_dict(best_checkpoint["model_state_dict"])
+        else:
+            # Compare last epoch metric with best model metric
+            if maximize_metric:
+                last_is_worse = last_metric < best_metric_from_ckpt
+                comparison = "lower" if last_is_worse else "equal/higher"
+            else:
+                last_is_worse = last_metric > best_metric_from_ckpt
+                comparison = "higher" if last_is_worse else "equal/lower"
+
+            print(f"\n{'='*70}")
+            print(f"MODEL SELECTION FOR FINAL TEST EVALUATION")
+            print(f"{'='*70}")
+            print(f"  Best model:  epoch {best_epoch}, {best_metric_name}={best_metric_from_ckpt:.4f}")
+            print(f"  Last epoch:  epoch {last_epoch_num}, {best_metric_name}={last_metric:.4f} ({comparison})")
+
+            if last_is_worse:
+                print(f"  -> Loading best model (last epoch is worse)")
+                model.load_state_dict(best_checkpoint["model_state_dict"])
+            else:
+                print(f"  -> Using last epoch model (equal or better than best)")
+    else:
+        print(f"\nWarning: best_model.pt not found, using last epoch model for test evaluation")
+
+    # Final validation evaluation (confirm best model performance)
+    val_mse_final, val_rmse_final, val_property_metrics_final = evaluate(
+        model, val_loader, device, property_configs, bf16=True,
+        class_weights=class_weights,
+        compute_confusion=True,  # Compute confusion matrices for validation set
+        task_loss_weights=task_loss_weights
+    )
+
+    print(f"\n{'='*70}")
+    print(f"FINAL VALIDATION RESULTS (best model)")
+    print(f"{'='*70}")
+
+    has_regression = any(prop_cfg["task"] == "regression" for prop_cfg in property_configs)
+    if has_regression:
+        print(f"Overall Val RMSE: {val_rmse_final:.4f} (MSE {val_mse_final:.6f})")
+
+    print(f"\nPer-property validation metrics:")
+    for prop_name, metrics in val_property_metrics_final.items():
+        task = None
+        num_classes = None
+        for prop_cfg in property_configs:
+            if prop_cfg["name"] == prop_name:
+                task = prop_cfg["task"]
+                num_classes = prop_cfg.get("num_classes", None)
+                break
+
+        if task == "classification":
+            if num_classes == 2:
+                print(f"  {prop_name:20s}: MCC={metrics.get('mcc', 0):.4f}, macro_F1={metrics.get('macro_f1', 0):.4f}, acc={metrics['accuracy']:.2f}%")
+            else:
+                print(f"  {prop_name:20s}: macro_F1={metrics.get('macro_f1', 0):.4f}, w_F1={metrics.get('weighted_f1', 0):.4f}, m_recall={metrics.get('macro_recall', 0):.4f}, acc={metrics['accuracy']:.2f}%")
+        else:
+            print(f"  {prop_name:20s}: rmse={metrics['rmse']:.4f}, mae={metrics['mae']:.4f}")
+
+    # Compute and print combined metric for validation
+    if len(property_configs) > 1:
+        val_combined_final, val_component_scores = compute_combined_metric(
+            val_property_metrics_final, property_configs
+        )
+        print(f"\n  Combined metric: {val_combined_final:.4f}")
 
     # Final test evaluation with confusion matrices
     test_mse, test_rmse, test_property_metrics = evaluate(
@@ -792,7 +1120,7 @@ def main():
     )
 
     print(f"\n{'='*70}")
-    print(f"FINAL TEST RESULTS")
+    print(f"FINAL TEST RESULTS (best model)")
     print(f"{'='*70}")
 
     # Only show overall RMSE if there are regression tasks
@@ -815,7 +1143,7 @@ def main():
             # Show comprehensive test metrics
             if num_classes == 2:
                 # Binary classification
-                print(f"  {prop_name:20s}: AUPRC={metrics.get('auprc', 0):.4f}, macro_F1={metrics.get('macro_f1', 0):.4f}, acc={metrics['accuracy']:.2f}%")
+                print(f"  {prop_name:20s}: MCC={metrics.get('mcc', 0):.4f}, macro_F1={metrics.get('macro_f1', 0):.4f}, acc={metrics['accuracy']:.2f}%")
             else:
                 # Multi-class
                 print(f"  {prop_name:20s}: macro_F1={metrics.get('macro_f1', 0):.4f}, w_F1={metrics.get('weighted_f1', 0):.4f}, m_recall={metrics.get('macro_recall', 0):.4f}, acc={metrics['accuracy']:.2f}%")
@@ -837,6 +1165,29 @@ def main():
         else:  # regression
             print(f"  {prop_name:20s}: rmse={metrics['rmse']:.4f}, mae={metrics['mae']:.4f}")
 
+    # Save comprehensive validation metrics to JSON
+    val_metrics_summary = {}
+    for prop_name, metrics in val_property_metrics_final.items():
+        val_metrics_summary[prop_name] = {
+            k: float(v) if isinstance(v, (np.floating, np.integer)) else v
+            for k, v in metrics.items()
+            if k not in ["confusion_matrix", "per_class_metrics", "all_predictions", "all_targets", "all_probabilities"]
+        }
+    if len(property_configs) > 1:
+        val_metrics_summary["_combined"] = val_combined_final
+
+    val_metrics_path = os.path.join(args.save_dir, "val_metrics.json")
+    with open(val_metrics_path, "w") as f:
+        json.dump(val_metrics_summary, f, indent=2)
+    print(f"\nValidation metrics summary saved to: {val_metrics_path}")
+
+    # Save validation confusion matrices
+    if any("confusion_matrix" in m for m in val_property_metrics_final.values()):
+        val_confusion_path = os.path.join(args.save_dir, "val_confusion_matrices.pkl")
+        with open(val_confusion_path, "wb") as f:
+            pickle.dump(val_property_metrics_final, f)
+        print(f"Validation confusion matrices saved to: {val_confusion_path}")
+
     # Save comprehensive test metrics to JSON (without confusion matrix - too large)
     test_metrics_summary = {}
     for prop_name, metrics in test_property_metrics.items():
@@ -846,31 +1197,36 @@ def main():
             for k, v in metrics.items()
             if k not in ["confusion_matrix", "per_class_metrics", "all_predictions", "all_targets", "all_probabilities"]
         }
+    # Add combined metric for test set too
+    if len(property_configs) > 1:
+        test_combined, _ = compute_combined_metric(test_property_metrics, property_configs)
+        test_metrics_summary["_combined"] = test_combined
 
-    import os
     test_metrics_path = os.path.join(args.save_dir, "test_metrics.json")
     with open(test_metrics_path, "w") as f:
         json.dump(test_metrics_summary, f, indent=2)
-    print(f"\nTest metrics summary saved to: {test_metrics_path}")
+    print(f"Test metrics summary saved to: {test_metrics_path}")
 
     # Save confusion matrices and detailed per-class metrics to pickle
     if any("confusion_matrix" in m for m in test_property_metrics.values()):
-        import pickle
         confusion_path = os.path.join(args.save_dir, "test_confusion_matrices.pkl")
         with open(confusion_path, "wb") as f:
             pickle.dump(test_property_metrics, f)
-        print(f"Confusion matrices and per-class metrics saved to: {confusion_path}")
+        print(f"Test confusion matrices saved to: {confusion_path}")
         print(f"Load with: import pickle; metrics = pickle.load(open('{confusion_path}', 'rb'))")
 
     print(f"\nBest validation {best_metric_name}: {best_val_metric:.4f}")
     print("Training complete!")
 
-    # Clean up periodic checkpoint after successful completion
-    # last_checkpoint.pt is only needed for resuming interrupted training
+    # Clean up periodic checkpoint after successful completion (if configured)
+    # last_checkpoint.pt is useful for resuming interrupted training
     last_checkpoint_path = os.path.join(args.save_dir, "last_checkpoint.pt")
     if os.path.exists(last_checkpoint_path):
-        os.remove(last_checkpoint_path)
-        print(f"Removed temporary checkpoint: {last_checkpoint_path}")
+        if not args.keep_last_checkpoint:
+            os.remove(last_checkpoint_path)
+            print(f"Removed temporary checkpoint: {last_checkpoint_path}")
+        else:
+            print(f"Keeping periodic checkpoint: {last_checkpoint_path}")
 
 
 if __name__ == "__main__":

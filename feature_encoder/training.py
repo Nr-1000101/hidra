@@ -454,8 +454,8 @@ def evaluate(
 
             # Determine primary metric based on number of classes
             if num_classes == 2:
-                # Binary classification: AUPRC as primary
-                final_property_metrics[prop_name]["primary_metric"] = "auprc"
+                # Binary classification: MCC as primary (robust to class imbalance)
+                final_property_metrics[prop_name]["primary_metric"] = "mcc"
                 final_property_metrics[prop_name]["secondary_metric"] = "macro_f1"
             else:
                 # Multi-class: macro_f1 as primary

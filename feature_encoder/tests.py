@@ -253,6 +253,74 @@ class TestPropertyHead(unittest.TestCase):
         self.assertIsNone(pred_emb)
 
 
+class TestCrossAttention(unittest.TestCase):
+    """Test CrossAttention module."""
+
+    def test_initialization(self):
+        """Test CrossAttention module initializes correctly."""
+        from model_components import CrossAttention
+
+        cross_attn = CrossAttention(d_model=128, nhead=8, dropout=0.1)
+
+        self.assertIsInstance(cross_attn.attn, nn.MultiheadAttention)
+        self.assertIsInstance(cross_attn.norm, nn.LayerNorm)
+        self.assertIsInstance(cross_attn.dropout, nn.Dropout)
+
+    def test_forward_basic(self):
+        """Test basic forward pass through CrossAttention."""
+        from model_components import CrossAttention
+
+        cross_attn = CrossAttention(d_model=128, nhead=8, dropout=0.1)
+
+        batch_size, seq_len = 4, 32
+        x = torch.randn(batch_size, seq_len, 128)
+        memory = torch.randn(batch_size, seq_len, 128)
+
+        output = cross_attn(x, memory)
+
+        self.assertEqual(output.shape, x.shape)
+        self.assertTrue(torch.isfinite(output).all())
+
+    def test_forward_with_mask(self):
+        """Test forward pass with memory padding mask."""
+        from model_components import CrossAttention
+
+        cross_attn = CrossAttention(d_model=128, nhead=8, dropout=0.1)
+
+        batch_size, seq_len = 4, 32
+        x = torch.randn(batch_size, seq_len, 128)
+        memory = torch.randn(batch_size, seq_len, 128)
+
+        # Create mask that masks out second half
+        memory_mask = torch.zeros(batch_size, seq_len, dtype=torch.bool)
+        memory_mask[:, seq_len//2:] = True
+
+        output = cross_attn(x, memory, memory_mask=memory_mask)
+
+        self.assertEqual(output.shape, x.shape)
+        self.assertTrue(torch.isfinite(output).all())
+
+    def test_gradient_flow(self):
+        """Test gradients flow through CrossAttention."""
+        from model_components import CrossAttention
+
+        cross_attn = CrossAttention(d_model=128, nhead=8, dropout=0.1)
+
+        batch_size, seq_len = 4, 32
+        x = torch.randn(batch_size, seq_len, 128, requires_grad=True)
+        memory = torch.randn(batch_size, seq_len, 128, requires_grad=True)
+
+        output = cross_attn(x, memory)
+        loss = output.sum()
+        loss.backward()
+
+        # Check gradients exist
+        self.assertIsNotNone(x.grad)
+        self.assertIsNotNone(memory.grad)
+        self.assertTrue((x.grad.abs().sum() > 0).item())
+        self.assertTrue((memory.grad.abs().sum() > 0).item())
+
+
 class TestHierarchicalTransformer(unittest.TestCase):
     """Test full hierarchical transformer with flexible attachment architecture."""
 
@@ -452,6 +520,61 @@ class TestHierarchicalTransformer(unittest.TestCase):
                 break
 
         self.assertTrue(has_gradients, "No gradients found in model parameters")
+
+    def test_gradient_flow_with_cross_attention(self):
+        """Test gradients flow through cross-attention modules."""
+        property_configs = [
+            {
+                "name": "prop1",
+                "task": "classification",
+                "num_classes": 3,
+                "attach_at_block": 0,
+                "use_cross_attention": True  # Enable cross-attention
+            },
+            {
+                "name": "prop2",
+                "task": "classification",
+                "num_classes": 4,
+                "attach_at_block": 1,
+                "use_cross_attention": False
+            }
+        ]
+
+        model = HierarchicalTransformer(
+            vocab_size=self.vocab_size,
+            property_configs=property_configs,
+            n_encoder_blocks=2,
+            max_len=self.max_len,
+            d_model=self.d_model
+        )
+
+        input_ids = torch.randint(1, self.vocab_size, (self.batch_size, self.max_len))
+        attention_mask = torch.ones(self.batch_size, self.max_len)
+
+        outputs = model(input_ids, attention_mask)
+
+        # Compute losses
+        target1 = torch.randint(0, 3, (self.batch_size,))
+        target2 = torch.randint(0, 4, (self.batch_size,))
+
+        criterion = nn.CrossEntropyLoss()
+        loss1 = criterion(outputs["prop1"], target1)
+        loss2 = criterion(outputs["prop2"], target2)
+        total_loss = loss1 + loss2
+
+        total_loss.backward()
+
+        # Verify cross-attention module has gradients
+        cross_attn_module = model.cross_attn_modules[1]
+        self.assertIsNotNone(cross_attn_module, "Cross-attention module should exist at block 1")
+
+        has_ca_grad = False
+        for param in cross_attn_module.parameters():
+            if param.grad is not None and param.grad.abs().sum() > 0:
+                has_ca_grad = True
+                break
+
+        self.assertTrue(has_ca_grad, "Cross-attention module should have gradients")
 
     def test_invalid_attachment_block(self):
         """Test that invalid attachment block raises error."""
@@ -1720,7 +1843,7 @@ class TestComprehensiveMetrics(unittest.TestCase):
         self.assertIn("macro_f1", metrics)
         self.assertIn("weighted_f1", metrics)
         self.assertIn("macro_recall", metrics)
-        self.assertIn("auprc", metrics)
+        self.assertIn("mcc", metrics)
 
         # Perfect predictions should give 100% accuracy, F1=1.0
         self.assertEqual(metrics["accuracy"], 100.0)
@@ -1728,8 +1851,8 @@ class TestComprehensiveMetrics(unittest.TestCase):
         self.assertAlmostEqual(metrics["weighted_f1"], 1.0, places=5)
         self.assertAlmostEqual(metrics["macro_recall"], 1.0, places=5)
 
-        # AUPRC should be 1.0 for perfect predictions
-        self.assertAlmostEqual(metrics["auprc"], 1.0, places=5)
+        # MCC should be 1.0 for perfect predictions
+        self.assertAlmostEqual(metrics["mcc"], 1.0, places=5)
 
     def test_multiclass_classification_metrics(self):
         """Test metrics for multi-class classification (num_classes>2)."""
@@ -1754,7 +1877,7 @@ class TestComprehensiveMetrics(unittest.TestCase):
         self.assertIn("macro_f1", metrics)
         self.assertIn("weighted_f1", metrics)
         self.assertIn("macro_recall", metrics)
-        self.assertIn("auprc", metrics)
+        self.assertIn("mcc", metrics)
 
         # Accuracy should be 6/9 = 66.67% (indices 0,1,2,4,5,7 are correct)
         expected_accuracy = 100.0 * (6.0 / 9.0)
@@ -1766,12 +1889,12 @@ class TestComprehensiveMetrics(unittest.TestCase):
         self.assertGreaterEqual(metrics["weighted_f1"], 0.0)
         self.assertLessEqual(metrics["weighted_f1"], 1.0)
 
-        # AUPRC should be computed (macro averaged)
-        self.assertGreaterEqual(metrics["auprc"], 0.0)
-        self.assertLessEqual(metrics["auprc"], 1.0)
+        # MCC should be computed
+        self.assertGreaterEqual(metrics["mcc"], -1.0)
+        self.assertLessEqual(metrics["mcc"], 1.0)
 
     def test_metrics_without_probabilities(self):
-        """Test that metrics work without probabilities (no AUPRC)."""
+        """Test that metrics work without probabilities."""
         predictions = np.array([0, 0, 1, 1, 2, 2])
         targets = np.array([0, 0, 1, 1, 2, 2])
 
@@ -1782,12 +1905,12 @@ class TestComprehensiveMetrics(unittest.TestCase):
             num_classes=3
         )
 
-        # Should have all metrics except AUPRC
+        # Should have all metrics (MCC doesn't require probabilities)
         self.assertIn("accuracy", metrics)
         self.assertIn("macro_f1", metrics)
         self.assertIn("weighted_f1", metrics)
         self.assertIn("macro_recall", metrics)
-        self.assertNotIn("auprc", metrics)  # Should not be computed
+        self.assertIn("mcc", metrics)  # MCC computed from predictions only
 
     def test_metrics_with_zero_classes(self):
         """Test metrics with zero_division handling (missing classes)."""
@@ -1838,8 +1961,8 @@ class TestModelSelection(unittest.TestCase):
         self.max_len = 32
         self.d_model = 64
 
-    def test_binary_classification_uses_auprc(self):
-        """Test that binary classification (n=2) uses AUPRC as primary metric."""
+    def test_binary_classification_uses_mcc(self):
+        """Test that binary classification (n=2) uses MCC as primary metric."""
         property_configs = [
             {"name": "chirality", "task": "classification", "num_classes": 2, "attach_at_block": 0}
         ]
@@ -1873,17 +1996,17 @@ class TestModelSelection(unittest.TestCase):
         from torch.utils.data import DataLoader
         dataloader = DataLoader(SimpleDataset(), batch_size=5, collate_fn=collate)
 
-        # Evaluate and check that AUPRC is computed
+        # Evaluate and check that MCC is computed
         _, _, property_metrics = evaluate(
             model, dataloader, self.device, property_configs,
             bf16=False, class_weights=None, compute_confusion=False
         )
 
-        # Check that AUPRC is present and is the primary metric
+        # Check that MCC is present and is the primary metric
         self.assertIn("chirality", property_metrics)
-        self.assertIn("auprc", property_metrics["chirality"])
+        self.assertIn("mcc", property_metrics["chirality"])
         self.assertIn("primary_metric", property_metrics["chirality"])
-        self.assertEqual(property_metrics["chirality"]["primary_metric"], "auprc")
+        self.assertEqual(property_metrics["chirality"]["primary_metric"], "mcc")
         self.assertEqual(property_metrics["chirality"]["secondary_metric"], "macro_f1")
 
     def test_multiclass_classification_uses_macro_f1(self):
@@ -2842,7 +2965,7 @@ class TestCheckpointResume(unittest.TestCase):
         os.remove(last_checkpoint_path)
 
     def test_periodic_checkpoint_cleanup(self):
-        """Test that last_checkpoint.pt should be deleted after successful completion."""
+        """Test checkpoint retention behavior with --keep_last_checkpoint flag."""
         # Create a dummy last_checkpoint.pt
         last_checkpoint_path = os.path.join(self.temp_dir, "last_checkpoint.pt")
         checkpoint = {
@@ -2852,12 +2975,19 @@ class TestCheckpointResume(unittest.TestCase):
         torch.save(checkpoint, last_checkpoint_path)
         self.assertTrue(os.path.exists(last_checkpoint_path))
 
-        # Simulate cleanup after successful training
+        # Test default behavior (keep_last_checkpoint=True): checkpoint should be kept
+        keep_last_checkpoint = True
         if os.path.exists(last_checkpoint_path):
-            os.remove(last_checkpoint_path)
+            if not keep_last_checkpoint:
+                os.remove(last_checkpoint_path)
+        self.assertTrue(os.path.exists(last_checkpoint_path), "Checkpoint should be kept by default")
 
-        # Verify it's been deleted
-        self.assertFalse(os.path.exists(last_checkpoint_path))
+        # Test explicit removal (keep_last_checkpoint=False): checkpoint should be deleted
+        keep_last_checkpoint = False
+        if os.path.exists(last_checkpoint_path):
+            if not keep_last_checkpoint:
+                os.remove(last_checkpoint_path)
+        self.assertFalse(os.path.exists(last_checkpoint_path), "Checkpoint should be removed when keep_last_checkpoint=False")
 
     def tearDown(self):
         """Clean up temporary files."""
@@ -3186,14 +3316,14 @@ class TestVariableLengthIntegration(unittest.TestCase):
         with open(vocab_file, "w") as f:
             json.dump(vocab_data, f)
 
-        underrep_file = os.path.join(self.temp_dir, "underrepresented_data.json")
-        underrep_data = {
+        label_specs_file = os.path.join(self.temp_dir, "label_specs.json")
+        label_specs_data = {
             "point_groups": ["group1"],
             "symmetry_planes": 3,
             "nrings": 6
         }
-        with open(underrep_file, "w") as f:
-            json.dump(underrep_data, f)
+        with open(label_specs_file, "w") as f:
+            json.dump(label_specs_data, f)
 
         # Create label encoder
         label_encoder = LabelEncoder()
@@ -3211,7 +3341,7 @@ class TestVariableLengthIntegration(unittest.TestCase):
             feat_files=[self.feat_file],
             tokenizer=tokenizer,
             label_encoder=label_encoder,
-            underrepresented_data_file=underrep_file,
+            label_specs_file=label_specs_file,
             mode="smiles",
             max_len=50,
             max_molecules=None
@@ -3247,6 +3377,3 @@ class TestVariableLengthIntegration(unittest.TestCase):
         shutil.rmtree(self.temp_dir)
 
 
-if __name__ == "__main__":
-    # Run all tests
-    unittest.main(verbosity=2)

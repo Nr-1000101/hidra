@@ -165,26 +165,23 @@ class HierarchicalTransformer(nn.Module):
         x = self.token_emb(input_ids)
         x = self.pos_enc(x)
 
-        # Track outputs and cross-attention memories
+        # Track outputs and last prediction embedding for sequential cross-attention
         outputs = {}
-        cross_attn_memories = []  # List of (pred_embedding, mask) tuples for cross-attention
+        last_pred_memory = None  # Tuple of (pred_embedding, mask) from immediately previous block
 
         # Process encoder blocks sequentially
         for block_idx, encoder_block in enumerate(self.encoder_blocks):
 
-            # Apply cross-attention from prediction embeddings generated so far
-            if block_idx > 0 and len(cross_attn_memories) > 0 and self.cross_attn_modules[block_idx] is not None:
-                # Concatenate all prediction embeddings along sequence dimension
-                # Each pred_emb has shape (batch, seq_len, d_model)
-                all_memories = torch.cat([mem for mem, _ in cross_attn_memories], dim=1)
-                # All masks have shape (batch, seq_len) - concatenate to (batch, n_preds * seq_len)
-                all_masks = torch.cat([mask for _, mask in cross_attn_memories], dim=1)
+            # Apply cross-attention from immediately previous prediction embedding only (sequential)
+            if block_idx > 0 and last_pred_memory is not None and self.cross_attn_modules[block_idx] is not None:
+                # Use only the last prediction embedding (not cumulative)
+                pred_emb, pred_mask = last_pred_memory
 
-                # Cross-attend from current representation to all previous predictions
+                # Cross-attend from current representation to previous block's prediction
                 x = self.cross_attn_modules[block_idx](
                     x,
-                    all_memories,
-                    memory_mask=~all_masks.bool()  # CrossAttention expects True for positions to mask out
+                    pred_emb,
+                    memory_mask=~pred_mask.bool()  # CrossAttention expects True for positions to mask out
                 )
 
             # Process through encoder block (self-attention + FFN)
@@ -197,9 +194,10 @@ class HierarchicalTransformer(nn.Module):
                     logits, pred_emb = self.property_heads[prop_name](x)
                     outputs[prop_name] = logits
 
-                    # Store prediction embedding for cross-attention to future blocks (if enabled)
+                    # Store prediction embedding for cross-attention to next block (if enabled)
+                    # Only keep the most recent prediction (sequential, not cumulative)
                     if pred_emb is not None:
-                        cross_attn_memories.append((pred_emb, attention_mask))
+                        last_pred_memory = (pred_emb, attention_mask)
 
         return outputs
 

@@ -35,7 +35,7 @@ class H5SequenceDataset(Dataset):
         feat_files: List[str],
         tokenizer,
         label_encoder: LabelEncoder,
-        underrepresented_data_file: str = "mol3d_data/underrepresented_data.json",
+        label_specs_file: str = "mol3d_data/label_specs.json",
         mode: str = "smiles",
         max_len: int = 512,
         max_molecules: Optional[int] = None
@@ -47,7 +47,7 @@ class H5SequenceDataset(Dataset):
             feat_files: List of HDF5 files with molecular features
             tokenizer: Tokenizer instance (SMILES or SELFIES)
             label_encoder: LabelEncoder for string→int conversion
-            underrepresented_data_file: JSON with binning thresholds
+            label_specs_file: JSON with label specifications and binning thresholds
             mode: "smiles" or "selfies"
             max_len: Maximum sequence length
             max_molecules: Maximum number of molecules to load (None = all)
@@ -81,9 +81,9 @@ class H5SequenceDataset(Dataset):
             if self.max_molecules is not None and total_added >= self.max_molecules:
                 break
 
-        # Load binning thresholds
-        with open(underrepresented_data_file, "r") as f:
-            self.underrepresented_groups = json.load(f)
+        # Load label specifications and binning thresholds
+        with open(label_specs_file, "r") as f:
+            self.label_specs = json.load(f)
 
         # Preload all data into RAM
         print("Preloading all molecular data into RAM...")
@@ -288,17 +288,17 @@ class H5SequenceDataset(Dataset):
         dimension = self.dimensions[i]
         point_group = self.map_underrepresented_label(
             self.point_groups[i],
-            self.underrepresented_groups["point_groups"]
+            self.label_specs["point_groups"]
         )
         n_symmetry_planes = self.bin_label(
             self.n_symmetry_planes_raw[i],
-            self.underrepresented_groups["symmetry_planes"]
+            self.label_specs["symmetry_planes"]
         )
         chirality = self.chiralities[i]
 
         ring_count = self.bin_label(
             self.ring_counts_raw[i],
-            self.underrepresented_groups["nrings"]
+            self.label_specs["nrings"]
         )
         planar_fit_error = self.planar_fit_errors_raw[i]
         ring_plane_angles_data = self.ring_plane_angles_raw[i]
@@ -377,3 +377,5 @@ def collate_fn(batch):
             batch_targets[prop] = torch.tensor(values)
 
     return batch_input_ids, batch_attn_masks, batch_targets
+
+
