@@ -1,0 +1,184 @@
+{
+  "_description": "Binning configuration for imbalanced classification tasks in HIDRA dataset (3,897,897 molecules)",
+  "_usage": "Loaded by dataset.py to bin underrepresented classes into catch-all categories",
+  "_binning_method": {
+    "numeric_properties": "Values >= threshold are binned to '{threshold}+' (e.g., '6+', '3+')",
+    "categorical_properties": "Listed point groups are mapped to 'Other' category"
+  },
+
+  "dimension": {
+    "description": "Molecular dimensionality classification (5 classes)",
+    "num_classes": 5,
+    "task_type": "multi-class classification",
+    "distribution": {
+      "1D": {
+        "count": 276,
+        "percentage": 0.01,
+        "binning": "kept as-is"
+      },
+      "2D": {
+        "count": 71012,
+        "percentage": 1.82,
+        "binning": "kept as-is"
+      },
+      "3D": {
+        "count": 3531980,
+        "percentage": 90.61,
+        "binning": "kept as-is"
+      },
+      "almost 1D": {
+        "count": 175,
+        "percentage": 0.00,
+        "binning": "kept as-is"
+      },
+      "almost 2D": {
+        "count": 294454,
+        "percentage": 7.55,
+        "binning": "kept as-is"
+      }
+    },
+    "imbalance_ratio": "3531980:175 (20183:1, most common to least common)",
+    "notes": "No binning applied - all 5 classes preserved"
+  },
+
+  "ring_count": {
+    "description": "Number of rings in molecule (7 classes after binning)",
+    "num_classes": 7,
+    "task_type": "multi-class classification",
+    "binning_threshold": 6,
+    "distribution_before_binning": {
+      "0": {"count": 471450, "percentage": 12.09},
+      "1": {"count": 1670057, "percentage": 42.85},
+      "2": {"count": 1445003, "percentage": 37.07},
+      "3": {"count": 274560, "percentage": 7.04},
+      "4": {"count": 31058, "percentage": 0.80},
+      "5": {"count": 4449, "percentage": 0.11},
+      "6": {"count": 990, "percentage": 0.03},
+      "7": {"count": 233, "percentage": 0.01},
+      "8": {"count": 69, "percentage": 0.00},
+      "9": {"count": 16, "percentage": 0.00},
+      "10": {"count": 5, "percentage": 0.00},
+      "11": {"count": 3, "percentage": 0.00},
+      "12": {"count": 3, "percentage": 0.00},
+      "15": {"count": 1, "percentage": 0.00}
+    },
+    "distribution_after_binning": {
+      "0": {"count": 471450, "percentage": 12.09},
+      "1": {"count": 1670057, "percentage": 42.85},
+      "2": {"count": 1445003, "percentage": 37.07},
+      "3": {"count": 274560, "percentage": 7.04},
+      "4": {"count": 31058, "percentage": 0.80},
+      "5": {"count": 4449, "percentage": 0.11},
+      "6+": {"count": 1320, "percentage": 0.03, "note": "bins rings 6-15"}
+    },
+    "imbalance_ratio": "1670057:1320 (1265:1, most common to least common after binning)",
+    "notes": "Rings >= 6 binned to '6+' due to extreme rarity"
+  },
+
+  "nrings": 6,
+
+  "chirality": {
+    "description": "Molecular chirality (2 classes - binary classification)",
+    "num_classes": 2,
+    "task_type": "binary classification",
+    "distribution": {
+      "0 (Achiral)": {
+        "count": 302554,
+        "percentage": 7.76
+      },
+      "1 (Chiral)": {
+        "count": 3595343,
+        "percentage": 92.24
+      }
+    },
+    "imbalance_ratio": "3595343:302554 (11.88:1, chiral to achiral)",
+    "notes": "Severe class imbalance - MCC used as primary metric instead of AUPRC"
+  },
+
+  "n_symmetry_planes": {
+    "description": "Number of molecular symmetry planes (4 classes after binning)",
+    "num_classes": 4,
+    "task_type": "multi-class classification",
+    "binning_threshold": 3,
+    "distribution_before_binning": {
+      "0": {"count": 3663766, "percentage": 93.99},
+      "1": {"count": 227224, "percentage": 5.83},
+      "2": {"count": 5523, "percentage": 0.14},
+      "3": {"count": 1116, "percentage": 0.03},
+      "4": {"count": 86, "percentage": 0.00},
+      "5": {"count": 20, "percentage": 0.00},
+      "6": {"count": 145, "percentage": 0.00},
+      "7": {"count": 3, "percentage": 0.00},
+      "8": {"count": 6, "percentage": 0.00},
+      "9": {"count": 4, "percentage": 0.00},
+      "12": {"count": 1, "percentage": 0.00},
+      "14": {"count": 1, "percentage": 0.00},
+      "16": {"count": 1, "percentage": 0.00},
+      "20": {"count": 1, "percentage": 0.00}
+    },
+    "distribution_after_binning": {
+      "0": {"count": 3663766, "percentage": 93.99},
+      "1": {"count": 227224, "percentage": 5.83},
+      "2": {"count": 5523, "percentage": 0.14},
+      "3+": {"count": 1384, "percentage": 0.04, "note": "bins 3-20 planes"}
+    },
+    "imbalance_ratio": "3663766:1384 (2647:1, most common to least common after binning)",
+    "notes": "Planes >= 3 binned to '3+' due to extreme rarity"
+  },
+
+  "symmetry_planes": 3,
+
+  "point_group": {
+    "description": "Molecular point group symmetry classification (15 classes after binning)",
+    "num_classes": 15,
+    "task_type": "multi-class classification",
+    "total_unique_groups_in_dataset": 34,
+    "top_groups_kept": [
+      {"name": "C1", "count": 3579586, "percentage": 91.83, "description": "No symmetry"},
+      {"name": "Cs", "count": 287254, "percentage": 7.37, "description": "Single mirror plane"},
+      {"name": "C2", "count": 15211, "percentage": 0.39, "description": "2-fold rotation"},
+      {"name": "C2v", "count": 9029, "percentage": 0.23, "description": "2-fold + 2 vertical mirrors"},
+      {"name": "C2h", "count": 2540, "percentage": 0.07, "description": "2-fold + horizontal mirror"},
+      {"name": "Ci", "count": 1514, "percentage": 0.04, "description": "Inversion center"},
+      {"name": "C3v", "count": 810, "percentage": 0.02, "description": "3-fold + 3 vertical mirrors"},
+      {"name": "D2h", "count": 474, "percentage": 0.01, "description": "3 perpendicular 2-folds + mirrors"},
+      {"name": "C3", "count": 355, "percentage": 0.01, "description": "3-fold rotation"},
+      {"name": "Cnv", "count": 192, "percentage": 0.00, "description": "General n-fold + n vertical mirrors"},
+      {"name": "D2", "count": 152, "percentage": 0.00, "description": "3 perpendicular 2-folds"},
+      {"name": "D3h", "count": 150, "percentage": 0.00, "description": "3-fold + 3 2-folds + horizontal mirror"},
+      {"name": "D2d", "count": 119, "percentage": 0.00, "description": "2-fold + 2 2-folds (diagonal mirrors)"},
+      {"name": "Td", "count": 113, "percentage": 0.00, "description": "Tetrahedral symmetry"}
+    ],
+    "underrepresented_groups_binned_to_other": {
+      "total_count": 398,
+      "total_percentage": 0.01,
+      "groups": [
+        "D6h", "Dnh", "C3h", "D3", "D3d", "D4h", "S4", "Oh", "C4v", "D5h",
+        "D8d", "D7h", "D6d", "T", "S6", "D4", "C5v", "C4h", "D20h", "D14h", "D16h"
+      ],
+      "note": "21 rare point groups (1-85 molecules each) binned to 'Other'"
+    },
+    "imbalance_ratio": "3579586:398 (8993:1, C1 to 'Other' category)",
+    "notes": "Extreme imbalance - 91.83% are C1 (no symmetry). Top 14 groups preserved, 21 rare groups binned to 'Other'."
+  },
+
+  "point_groups": [
+    "D6h", "Dnh", "C3h", "D3", "D3d", "D4h", "S4", "Oh", "C4v", "D5h",
+    "D8d", "D7h", "D6d", "T", "S6", "D4", "C5v", "C4h", "D20h", "D14h", "D16h"
+  ],
+
+  "planar_fit_error": {
+    "description": "Planar fit error for ring structures (regression task, per-ring)",
+    "task_type": "sequence regression",
+    "units": "Angstroms (Å)",
+    "notes": "Variable-length sequence - one error value per ring in molecule"
+  },
+
+  "ring_plane_angles": {
+    "description": "Dihedral angles between ring planes (regression task, per-ring-pair)",
+    "task_type": "sequence regression",
+    "units": "degrees",
+    "range": "0° to 180°",
+    "notes": "Variable-length sequence - one angle per ring pair (n_rings × (n_rings-1) / 2 angles per molecule)"
+  }
+}
