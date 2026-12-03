@@ -125,8 +125,8 @@ python feature_encoder/inference.py --model best_model.pt --smiles "OC1=CC=CC=C1
 
 ## Train
 
-The training data are not in the repository (see [dataset](https://github.com/Nr-1000101/hidra/tree/main/dataset)).
-Training reads row-aligned pairs of `mol3d_mil<k>.h5` (datasets `smiles`, `selfies`)
+The training data are in [hidra_data](https://drive.google.com/drive/folders/100Fku7WZTbbAmohWcq4ajOj_ZVA54HlF) on Google Drive; put its `mol3d_data/` files into this repository's
+`mol3d_data/` folder. Training reads row-aligned pairs of `mol3d_mil<k>.h5` (datasets `smiles`, `selfies`)
 and `mol3d_feat_mil<k>.h5` (the property labels).
 
 ```bash
@@ -177,7 +177,9 @@ python feature_encoder/tests.py        # 117 tests; the data tests skip without 
 
 ## Citation
 
-Preprint: [insert preprint link]
+<!-- TODO (paper): add the reference here once published, e.g.
+Paper: [authors], [journal] [volume], [pages] ([year]), doi:[DOI]
+Open-access version: [preprint link] -->
 
 Data: Molecule3D (Xu et al., arXiv:2110.01717) and PubChemQC (Nakata & Shimazaki, J. Chem. Inf. Model. 57, 1300 (2017)).
 License: GNU GPL v3.0, see `../LICENSE`.

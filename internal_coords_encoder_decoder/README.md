@@ -20,7 +20,7 @@ SMILES ──tokens──▶ Encoder ──memory──▶ Decoder (one step per
 
 | | |
 |---|---|
-| released model | **hidra2.0**, `hidra2.0_weights.tar.gz` on the [Releases page](https://github.com/Nr-1000101/hidra/releases): `hidra2.0.pt` (190 MB, fp32), its vocabulary, model card and `SHA256SUMS` |
+| released model | **hidra2.0**, folder [hidra_model](https://drive.google.com/drive/folders/1k9opUXLRtr77vC5sCzTc2nyGYyFqqsZ6) on Google Drive: `hidra2.0.pt` (190 MB, fp32), its vocabulary, model card and `SHA256SUMS` |
 | tokenizer | `mol3d_data/smiles_vocab_v2.json` (243 SMILES tokens) + `tokenizers.py` |
 | architecture | pre-LN transformer, d_model 512, 8 heads, 6 encoder + 6 decoder layers, FFN 2048; binned output heads (r 960, θ 360, φ 720 bins, heads in fp32); 47.6 M parameters |
 | input | one neutral molecule, ≤ 128 atoms with hydrogens, ≤ 192 tokens |
@@ -44,8 +44,8 @@ data. They extend the feature encoder's v1 files (`smiles_vocab.json`, `selfies_
 
 ## Results
 
-Single training run, single state; ± is the standard error over molecules. Details in the preprint
-([insert preprint link]).
+Single training run, single state; ± is the standard error over molecules.
+<!-- TODO (paper): add "Details in [the paper](link)." once published -->
 
 | test | hidra2.0 | hidra1.0 | RDKit ETKDG+MMFF |
 |---|---|---|---|
@@ -94,8 +94,8 @@ pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0    # 
 pip install -r internal_coords_encoder_decoder/requirements-tested.txt
 ```
 
-Download `hidra2.0_weights.tar.gz` from the [Releases page](https://github.com/Nr-1000101/hidra/releases), unpack it and
-check it: `tar -xzf hidra2.0_weights.tar.gz && cd hidra2.0 && sha256sum -c SHA256SUMS`.
+Download the [hidra_model](https://drive.google.com/drive/folders/1k9opUXLRtr77vC5sCzTc2nyGYyFqqsZ6) folder from Google Drive (all files) and check it:
+`cd hidra_model && sha256sum -c SHA256SUMS`.
 
 ## Predict structures
 
@@ -139,7 +139,7 @@ sys.path.insert(0, "hidra/internal_coords_encoder_decoder")      # path to this 
 from inference import load_for_inference, model_strings, predict_geometries, sample_geometries, predict_starts
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-model, tokenizer, exclude_h = load_for_inference("hidra2.0/hidra2.0.pt", device,
+model, tokenizer, exclude_h = load_for_inference("hidra_model/hidra2.0.pt", device,
                                                  vocab_file="hidra/mol3d_data/smiles_vocab_v2.json")
 
 strings = model_strings(["CCO", "c1ccccc1O"], tokenizer)       # -> ['CCO', 'OC1=CC=CC=C1']
@@ -166,12 +166,14 @@ numbering, match through the bonds, for example `mol.GetSubstructMatch(your_mol)
 
 ## Train
 
-The training data are not in the repository (see [dataset](https://github.com/Nr-1000101/hidra/tree/main/dataset)).
-The pipeline expects molecule files `mol3d_mil<k>.h5` with datasets `smiles`, `atoms` (`"C|C|O|H…"`) and `coords` (flat
+The training data are in [hidra_data](https://drive.google.com/drive/folders/100Fku7WZTbbAmohWcq4ajOj_ZVA54HlF) on Google Drive: the molecule files, their scaffold split files, the
+vocabularies and `rl/limits.json`, with a README of what changed since the first published version. Put the
+`mol3d_data/` files into this repository's `mol3d_data/` folder. The pipeline expects molecule files `mol3d_mil<k>.h5` with datasets `smiles`, `atoms` (`"C|C|O|H…"`) and `coords` (flat
 xyz), row-aligned (format: [DESIGN.md](DESIGN.md) §5). Commands from the repository root:
 
 ```bash
-# 1. scaffold split (writes <name>_split.h5 next to each molecule file)
+# 1. scaffold split: already in hidra_data (mol3d_mil<k>_split.h5); recompute only for other data
+#    (writes <name>_split.h5 next to each molecule file)
 python external_data/make_splits.py --plain_files mol3d_data/mol3d_mil{1,2,3,4}.h5 --report splits_report.json
 
 # 2. molecules -> internal coordinates
@@ -189,7 +191,7 @@ torchrun --nproc_per_node 8 train.py --data_files ic/mol3d_mil{1,2,3,4}_smiles_i
 
 # 4. RL fine-tune = hidra2.0 (pip install tblite==0.7.0; one GPU + about 28 CPU cores)
 python rl.py calibrate --data_files ic/mol3d_mil{1,2,3,4}_smiles_internal_coords.h5 --n 10000 --workers 16 \
-    --output results/rl_hidra1_v3/limits.json
+    --output results/rl_hidra1_v3/limits.json      # or copy rl/limits.json from hidra_data (the values used)
 python rl.py pool_file --files ic/external/{geom_drugs,confsolv,geom_qm9,hessian_qm9}_smiles_internal_coords.h5 \
     --output ic/external/rl_pool_train_smiles_internal_coords.h5        # conformer data sets: ../external_data/README.md
 python rl.py train --checkpoint results/hidra1_0/best_model.pt --data_files ic/mol3d_mil{1,2,3,4}_smiles_internal_coords.h5 \

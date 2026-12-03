@@ -2,12 +2,13 @@
 
 HIDRA (HIerarchical DFT accuracy transformer model to Reconstruct Atomic geometry) is a set of transformers that read a
 molecule as a SMILES or SELFIES string and predict its DFT geometry. They were trained on 3.9 million B3LYP/6-31G\*
-structures from a curated fork of the Molecule3D dataset. The scripts that built the dataset, information about it and
-the link to the dataset itself are in [dataset](https://github.com/Nr-1000101/hidra/tree/main/dataset).
+structures from a curated fork of the Molecule3D dataset. The exact training data, with a README of what changed since the first
+published version, are in [hidra_data](https://drive.google.com/drive/folders/100Fku7WZTbbAmohWcq4ajOj_ZVA54HlF) on Google Drive. The scripts that built the dataset and information
+about it are in [dataset](https://github.com/Nr-1000101/hidra/tree/main/dataset).
 
 | component | what it does | documentation | weights |
 |---|---|---|---|
-| [`internal_coords_encoder_decoder/`](internal_coords_encoder_decoder/) | SMILES → all-atom 3D structure, placed atom by atom as a Z-matrix. Single structures, conformer samples, and checked starting geometries for DFT optimisations. | [README](internal_coords_encoder_decoder/README.md) | **hidra2.0**: [Releases](https://github.com/Nr-1000101/hidra/releases) (`hidra2.0_weights.tar.gz`) |
+| [`internal_coords_encoder_decoder/`](internal_coords_encoder_decoder/) | SMILES → all-atom 3D structure, placed atom by atom as a Z-matrix. Single structures, conformer samples, and checked starting geometries for DFT optimisations. | [README](internal_coords_encoder_decoder/README.md) | **hidra2.0**: [hidra_model](https://drive.google.com/drive/folders/1k9opUXLRtr77vC5sCzTc2nyGYyFqqsZ6) (Google Drive) |
 | [`feature_encoder/`](feature_encoder/) | SMILES / SELFIES → properties of the DFT geometry: dimensionality, ring count, chirality, symmetry planes, point group, ring planarity, angles between ring planes | [README](feature_encoder/README.md) | [Google Drive](https://drive.google.com/drive/folders/1_sJkcARRjbuQdkclC0zKPkyn-_S9gcQW) |
 
 Each component README covers the model, the software stack it was trained and tested with, installation, prediction
@@ -21,9 +22,9 @@ python -m venv hidra-env && source hidra-env/bin/activate                       
 pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0      # or the CUDA build for an NVIDIA GPU
 pip install -r internal_coords_encoder_decoder/requirements-tested.txt          # covers the feature encoder too
 
-# 3D structure (hidra2.0 weights from the Releases page, unpacked to hidra2.0/)
+# 3D structure (hidra2.0 weights: the hidra_model folder from Google Drive, next to this repository)
 cd internal_coords_encoder_decoder
-python inference.py --checkpoint ../hidra2.0/hidra2.0.pt --vocab_file ../mol3d_data/smiles_vocab_v2.json \
+python inference.py --checkpoint ../../hidra_model/hidra2.0.pt --vocab_file ../mol3d_data/smiles_vocab_v2.json \
     --strings "CC(=O)Nc1ccc(O)cc1" --start --kv_cache --output_dir out --format xyz
 cd ..
 
@@ -45,7 +46,9 @@ python feature_encoder/predict_properties.py --model best_model.pt --smiles "CC(
 
 ## Citation
 
-Preprint: [insert preprint link]
+<!-- TODO (paper): add the reference here once published, e.g.
+Paper: [authors], [journal] [volume], [pages] ([year]), doi:[DOI]
+Open-access version: [preprint link] -->
 
 Data: Molecule3D (Xu et al., arXiv:2110.01717) and PubChemQC (Nakata & Shimazaki, J. Chem. Inf. Model. 57, 1300 (2017)).
 
