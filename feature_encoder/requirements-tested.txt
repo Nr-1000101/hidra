@@ -1,0 +1,9 @@
+# Versions tested on 2026-12-03 (clean CPU venv, Python 3.11.7). Install torch first:
+#   CPU:    pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0
+#   NVIDIA: pip install torch==2.10.0
+numpy==2.3.5
+h5py==3.16.0
+selfies==2.2.0
+scikit-learn==1.9.1
+# RDKit is not imported by the feature encoder; it is needed only to normalise input SMILES (TUTORIAL section 3):
+rdkit==2026.3.6

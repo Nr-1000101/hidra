@@ -2713,7 +2713,7 @@ class TestCheckpointResume(unittest.TestCase):
             param.data.fill_(999.0)
 
         # Load checkpoint
-        loaded_checkpoint = torch.load(self.checkpoint_path, map_location='cpu')
+        loaded_checkpoint = torch.load(self.checkpoint_path, map_location='cpu', weights_only=False)
         self.model.load_state_dict(loaded_checkpoint["model_state_dict"])
 
         # Verify parameters restored
@@ -2749,7 +2749,7 @@ class TestCheckpointResume(unittest.TestCase):
 
         # Create new optimizer and load state
         new_optimizer = torch.optim.AdamW(self.model.parameters(), lr=1e-3)
-        loaded_checkpoint = torch.load(self.checkpoint_path, map_location='cpu')
+        loaded_checkpoint = torch.load(self.checkpoint_path, map_location='cpu', weights_only=False)
         new_optimizer.load_state_dict(loaded_checkpoint["optimizer_state_dict"])
 
         # Verify optimizer state matches
@@ -2778,7 +2778,7 @@ class TestCheckpointResume(unittest.TestCase):
         }
 
         torch.save(checkpoint, self.checkpoint_path)
-        loaded_checkpoint = torch.load(self.checkpoint_path, map_location='cpu')
+        loaded_checkpoint = torch.load(self.checkpoint_path, map_location='cpu', weights_only=False)
 
         self.assertEqual(loaded_checkpoint["epoch"], 42)
         self.assertAlmostEqual(loaded_checkpoint["best_val_metric"], 0.92)
@@ -2801,7 +2801,7 @@ class TestCheckpointResume(unittest.TestCase):
         }
 
         torch.save(checkpoint, self.checkpoint_path)
-        loaded_checkpoint = torch.load(self.checkpoint_path, map_location='cpu')
+        loaded_checkpoint = torch.load(self.checkpoint_path, map_location='cpu', weights_only=False)
 
         # Verify architecture parameters are stored
         self.assertEqual(loaded_checkpoint["vocab_size"], self.vocab_size)
@@ -2830,7 +2830,7 @@ class TestCheckpointResume(unittest.TestCase):
         }
 
         torch.save(checkpoint, self.checkpoint_path)
-        loaded_checkpoint = torch.load(self.checkpoint_path, map_location='cpu')
+        loaded_checkpoint = torch.load(self.checkpoint_path, map_location='cpu', weights_only=False)
 
         # Verify label encoder is preserved
         self.assertIn("label_encoder", loaded_checkpoint)
@@ -2858,7 +2858,7 @@ class TestCheckpointResume(unittest.TestCase):
         }
 
         torch.save(checkpoint, self.checkpoint_path)
-        loaded_checkpoint = torch.load(self.checkpoint_path, map_location='cpu')
+        loaded_checkpoint = torch.load(self.checkpoint_path, map_location='cpu', weights_only=False)
 
         self.assertIn("class_weights", loaded_checkpoint)
         torch.testing.assert_close(
@@ -2883,7 +2883,7 @@ class TestCheckpointResume(unittest.TestCase):
         }
 
         torch.save(checkpoint, self.checkpoint_path)
-        loaded_checkpoint = torch.load(self.checkpoint_path, map_location='cpu')
+        loaded_checkpoint = torch.load(self.checkpoint_path, map_location='cpu', weights_only=False)
 
         # Should still load model state
         self.model.load_state_dict(loaded_checkpoint["model_state_dict"])
@@ -2933,7 +2933,7 @@ class TestCheckpointResume(unittest.TestCase):
         self.assertTrue(os.path.exists(last_checkpoint_path))
 
         # Load checkpoint and verify all state is preserved
-        loaded = torch.load(last_checkpoint_path, map_location='cpu')
+        loaded = torch.load(last_checkpoint_path, map_location='cpu', weights_only=False)
         self.assertEqual(loaded["epoch"], 10)
         self.assertEqual(loaded["best_val_metric"], 0.78)
         self.assertIn("optimizer_state_dict", loaded)
@@ -3377,3 +3377,5 @@ class TestVariableLengthIntegration(unittest.TestCase):
         shutil.rmtree(self.temp_dir)
 
 
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

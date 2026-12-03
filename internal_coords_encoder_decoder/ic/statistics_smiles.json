@@ -1,0 +1,260 @@
+{
+  "mode": "smiles",
+  "atom_order": "string",
+  "files": {
+    "mol3d_mil1_smiles_internal_coords.h5": {
+      "n_molecules": 998986,
+      "n_success": 998745,
+      "n_failed": 241,
+      "n_hydrogen_mismatch_dropped": 223,
+      "n_stereo_inconsistent": 664,
+      "max_atoms": 122,
+      "max_tokens": 111,
+      "elapsed_s": 111.0,
+      "success_rate_pct": 99.97587553779532,
+      "coordinates": {
+        "r": {
+          "min": 0.7678701877593994,
+          "max": 3.125443696975708,
+          "mean": 1.260507345199585,
+          "std": 0.19759418070316315,
+          "count": 26029416
+        },
+        "theta": {
+          "min": 44.93029022216797,
+          "max": 180.0,
+          "mean": 114.75425720214844,
+          "std": 7.896923542022705,
+          "count": 25030671
+        },
+        "phi": {
+          "min": -180.0,
+          "max": 180.0,
+          "mean": 0.015214404091238976,
+          "std": 126.35493469238281,
+          "count": 23940340
+        },
+        "n_atoms": {
+          "min": 2,
+          "max": 122,
+          "mean": 27.0621239655768,
+          "median": 27.0
+        },
+        "phi_undefined_fraction": 0.0038178119339599137
+      },
+      "note": "reconstructed from ic/preprocess_22599962.out (job OOM-killed on mil4 before writing statistics)"
+    },
+    "mol3d_mil2_smiles_internal_coords.h5": {
+      "n_molecules": 999562,
+      "n_success": 999301,
+      "n_failed": 261,
+      "n_hydrogen_mismatch_dropped": 254,
+      "n_stereo_inconsistent": 554,
+      "max_atoms": 53,
+      "max_tokens": 47,
+      "elapsed_s": 121.0,
+      "success_rate_pct": 99.97388856319068,
+      "coordinates": {
+        "r": {
+          "min": 0.9336999654769897,
+          "max": 2.629824161529541,
+          "mean": 1.2563093900680542,
+          "std": 0.1960734874010086,
+          "count": 26846350
+        },
+        "theta": {
+          "min": 45.53070831298828,
+          "max": 179.99940490722656,
+          "mean": 114.32138061523438,
+          "std": 7.751926898956299,
+          "count": 25847049
+        },
+        "phi": {
+          "min": -180.0,
+          "max": 180.0,
+          "mean": 0.051882460713386536,
+          "std": 125.4537582397461,
+          "count": 24765246
+        },
+        "n_atoms": {
+          "min": 2,
+          "max": 53,
+          "mean": 27.86512872497876,
+          "median": 28.0
+        },
+        "phi_undefined_fraction": 0.003321343795222864
+      },
+      "note": "reconstructed from ic/preprocess_22599962.out (job OOM-killed on mil4 before writing statistics)"
+    },
+    "mol3d_mil3_smiles_internal_coords.h5": {
+      "n_molecules": 999868,
+      "n_success": 999741,
+      "n_failed": 127,
+      "n_hydrogen_mismatch_dropped": 122,
+      "n_stereo_inconsistent": 111,
+      "max_atoms": 53,
+      "max_tokens": 47,
+      "elapsed_s": 127.0,
+      "success_rate_pct": 99.98729832337868,
+      "coordinates": {
+        "r": {
+          "min": 0.9633219838142395,
+          "max": 2.6645712852478027,
+          "mean": 1.2503827810287476,
+          "std": 0.1950264424085617,
+          "count": 30719142
+        },
+        "theta": {
+          "min": 45.011165618896484,
+          "max": 179.9997100830078,
+          "mean": 113.40514373779297,
+          "std": 7.50382137298584,
+          "count": 29719401
+        },
+        "phi": {
+          "min": -180.0,
+          "max": 180.0,
+          "mean": 0.06412328779697418,
+          "std": 122.89697265625,
+          "count": 28634664
+        },
+        "n_atoms": {
+          "min": 2,
+          "max": 53,
+          "mean": 31.727100318982618,
+          "median": 32.0
+        },
+        "phi_undefined_fraction": 0.0029600959648675707
+      },
+      "note": "reconstructed from ic/preprocess_22599962.out (job OOM-killed on mil4 before writing statistics)"
+    },
+    "mol3d_mil4_smiles_internal_coords.h5": {
+      "n_molecules": 899481,
+      "n_success": 899364,
+      "n_failed": 117,
+      "n_hydrogen_mismatch_dropped": 117,
+      "n_stereo_inconsistent": 401,
+      "n_hydrogen_count_mismatch": 0,
+      "n_unbonded_reference": 0,
+      "max_atoms": 53,
+      "max_tokens": 47,
+      "max_reconstruction_error": 1.6708412431398756e-11,
+      "failure_examples": [
+        {
+          "source_index": "1031",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "62592",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "86203",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "126387",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "154804",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "282249",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "364712",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "365889",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "369089",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "370432",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "370435",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "375502",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "382402",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "384229",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "385919",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "392308",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "406145",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "409244",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "410310",
+          "error": "hydrogen counts differ from the 3D data"
+        },
+        {
+          "source_index": "410936",
+          "error": "hydrogen counts differ from the 3D data"
+        }
+      ],
+      "elapsed_s": 108.38169693946838,
+      "success_rate_pct": 99.98699249900775,
+      "coordinates": {
+        "r": {
+          "min": 0.9615002870559692,
+          "max": 2.587571859359741,
+          "mean": 1.2550181150436401,
+          "std": 0.19728025794029236,
+          "count": 25982120
+        },
+        "theta": {
+          "min": 45.465816497802734,
+          "max": 179.99964904785156,
+          "mean": 113.74881744384766,
+          "std": 7.605893611907959,
+          "count": 25082756
+        },
+        "phi": {
+          "min": -180.0,
+          "max": 180.0,
+          "mean": -0.3614314794540405,
+          "std": 123.5947265625,
+          "count": 24123358
+        },
+        "n_atoms": {
+          "min": 2,
+          "max": 53,
+          "mean": 29.889437424668987,
+          "median": 30.0
+        },
+        "phi_undefined_fraction": 0.002482736194362123
+      }
+    }
+  },
+  "jobs": "22599962 (mil1-3), 22600246 (mil4)",
+  "started": "2026-10-07 09:30"
+}

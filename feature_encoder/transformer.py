@@ -413,7 +413,7 @@ def main():
             raise FileNotFoundError(f"Checkpoint file not found: {args.resume_from}")
 
         print(f"\nLoading checkpoint architecture from: {args.resume_from}")
-        checkpoint_temp = torch.load(args.resume_from, map_location="cpu")
+        checkpoint_temp = torch.load(args.resume_from, map_location="cpu", weights_only=False)
 
         # Use property_configs from checkpoint to ensure exact architecture match
         if "property_configs" in checkpoint_temp:
@@ -540,7 +540,7 @@ def main():
 
     if args.resume_from is not None:
         print(f"\nLoading checkpoint weights and optimizer state from: {args.resume_from}")
-        checkpoint = torch.load(args.resume_from, map_location=device)
+        checkpoint = torch.load(args.resume_from, map_location=device, weights_only=False)
 
         # Validate checkpoint compatibility
         if checkpoint["vocab_size"] != tokenizer.vocab_size:
@@ -1030,7 +1030,7 @@ def main():
     # Reload best model for final test evaluation (if last epoch is worse than best)
     best_model_path = os.path.join(args.save_dir, "best_model.pt")
     if os.path.exists(best_model_path):
-        best_checkpoint = torch.load(best_model_path, map_location=device)
+        best_checkpoint = torch.load(best_model_path, map_location=device, weights_only=False)
         best_epoch = best_checkpoint.get('epoch', 'unknown')
         best_metric_from_ckpt = best_checkpoint.get('best_val_metric', best_val_metric)
 

@@ -1,2 +1,54 @@
 # HIDRA
-this github repository contains all the accompanying information and scripts used to train the HIDRA - HIerarchical DFT accuracy transformer model to Reconstruct Atomic geometry. Additionally, all the scripts to construct the dataset that HIDRA was trained on, some information about it and the link to the dataset itself can be found in [dataset](https://github.com/Nr-1000101/hidra/tree/main/dataset).
+
+HIDRA (HIerarchical DFT accuracy transformer model to Reconstruct Atomic geometry) is a set of transformers that read a
+molecule as a SMILES or SELFIES string and predict its DFT geometry. They were trained on 3.9 million B3LYP/6-31G\*
+structures from a curated fork of the Molecule3D dataset. The scripts that built the dataset, information about it and
+the link to the dataset itself are in [dataset](https://github.com/Nr-1000101/hidra/tree/main/dataset).
+
+| component | what it does | documentation | weights |
+|---|---|---|---|
+| [`internal_coords_encoder_decoder/`](internal_coords_encoder_decoder/) | SMILES → all-atom 3D structure, placed atom by atom as a Z-matrix. Single structures, conformer samples, and checked starting geometries for DFT optimisations. | [README](internal_coords_encoder_decoder/README.md) | **hidra2.0**: [Releases](https://github.com/Nr-1000101/hidra/releases) (`hidra2.0_weights.tar.gz`) |
+| [`feature_encoder/`](feature_encoder/) | SMILES / SELFIES → properties of the DFT geometry: dimensionality, ring count, chirality, symmetry planes, point group, ring planarity, angles between ring planes | [README](feature_encoder/README.md) | [Google Drive](https://drive.google.com/drive/folders/1_sJkcARRjbuQdkclC0zKPkyn-_S9gcQW) |
+
+Each component README covers the model, the software stack it was trained and tested with, installation, prediction
+and training.
+
+## Quick start
+
+```bash
+git clone https://github.com/Nr-1000101/hidra && cd hidra
+python -m venv hidra-env && source hidra-env/bin/activate                       # Python >= 3.10
+pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0      # or the CUDA build for an NVIDIA GPU
+pip install -r internal_coords_encoder_decoder/requirements-tested.txt          # covers the feature encoder too
+
+# 3D structure (hidra2.0 weights from the Releases page, unpacked to hidra2.0/)
+cd internal_coords_encoder_decoder
+python inference.py --checkpoint ../hidra2.0/hidra2.0.pt --vocab_file ../mol3d_data/smiles_vocab_v2.json \
+    --strings "CC(=O)Nc1ccc(O)cc1" --start --kv_cache --output_dir out --format xyz
+cd ..
+
+# geometry properties (feature encoder weights from Google Drive)
+python feature_encoder/predict_properties.py --model best_model.pt --smiles "CC(=O)Nc1ccc(O)cc1"
+```
+
+## Repository layout
+
+| path | content |
+|---|---|
+| `internal_coords_encoder_decoder/` | encoder-decoder: training, RL fine-tune, inference |
+| `feature_encoder/` | feature encoder: training, inference, tests |
+| `mol3d_data/` | tokenizer vocabularies, property label definitions (`label_specs.json`); the data files themselves are not in git |
+| `external_data/` | scaffold splits, vocabulary building, download and conversion of the conformer data sets used by the RL fine-tune |
+| `lumi/`, `scripts/` | job environment for the LUMI supercomputer (SLURM, Singularity container); a template for other clusters |
+| `environment/` | full package lists of the training and the tested environments |
+| `dataset/` | how the dataset was built |
+
+## Citation
+
+Preprint: [insert preprint link]
+
+Data: Molecule3D (Xu et al., arXiv:2110.01717) and PubChemQC (Nakata & Shimazaki, J. Chem. Inf. Model. 57, 1300 (2017)).
+
+## License
+
+GNU General Public License v3.0, see [LICENSE](LICENSE).

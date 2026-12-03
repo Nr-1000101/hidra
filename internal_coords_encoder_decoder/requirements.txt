@@ -1,0 +1,8 @@
+# On LUMI, torch (ROCm build) and numpy come from the LUMI AI Factory container; install only
+# the remaining packages into a venv on top of it (see ../lumi/setup.sh). Never let pip replace
+# the container's torch: a PyPI wheel is a CUDA build and would silently fall back to CPU.
+torch>=2.2
+numpy>=1.24
+h5py>=3.8
+rdkit>=2023.9
+selfies>=2.1

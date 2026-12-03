@@ -1,0 +1,15 @@
+# Versions tested on 2026-12-03 (clean CPU venv, Python 3.11.7). Install torch first:
+#   CPU:    pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0
+#   NVIDIA: pip install torch==2.10.0
+# Required for inference and training:
+numpy==2.3.5
+h5py==3.16.0
+rdkit==2026.3.6
+selfies==2.2.0
+# Used by some modules and tests (graph checks, metrics, figures, Hessian-QM9 reader):
+networkx==3.6.1
+scikit-learn==1.9.1
+matplotlib==3.11.2
+pyarrow==26.0.1
+# RL fine-tune only (rl.py, GFN2-xTB energies); not needed for inference:
+# tblite==0.7.0

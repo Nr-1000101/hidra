@@ -13,3 +13,11 @@ __pycache__/
 CLAUDE.md
 changes_log.md
 .claude/
+# Keep the pinned requirements and package lists (the *.txt rule above would hide them)
+!requirements*.txt
+!**/requirements*.txt
+!environment/*.txt
+
+# Training outputs and weights
+results/
+*.pt
