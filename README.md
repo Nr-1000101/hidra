@@ -9,7 +9,7 @@ about it are in [dataset](https://github.com/Nr-1000101/hidra/tree/main/dataset)
 | component | what it does | documentation | weights |
 |---|---|---|---|
 | [`internal_coords_encoder_decoder/`](internal_coords_encoder_decoder/) | SMILES → all-atom 3D structure, placed atom by atom as a Z-matrix. Single structures, conformer samples, and checked starting geometries for DFT optimisations. | [README](internal_coords_encoder_decoder/README.md) | **hidra2.0**: [hidra_model](https://drive.google.com/drive/folders/1k9opUXLRtr77vC5sCzTc2nyGYyFqqsZ6) (Google Drive) |
-| [`feature_encoder/`](feature_encoder/) | SMILES / SELFIES → properties of the DFT geometry: dimensionality, ring count, chirality, symmetry planes, point group, ring planarity, angles between ring planes | [README](feature_encoder/README.md) | [Google Drive](https://drive.google.com/drive/folders/1_sJkcARRjbuQdkclC0zKPkyn-_S9gcQW) |
+| [`feature_encoder/`](feature_encoder/) | SMILES / SELFIES → properties of the DFT geometry: dimensionality, ring count, chirality, symmetry planes, point group, ring planarity, angles between ring planes | [README](feature_encoder/README.md) | [mol3D_models](https://drive.google.com/drive/folders/1_sJkcARRjbuQdkclC0zKPkyn-_S9gcQW) |
 
 Each component README covers the model, the software stack it was trained and tested with, installation, prediction
 and training.
