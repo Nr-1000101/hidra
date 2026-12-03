@@ -8,8 +8,8 @@ about it are in [dataset](https://github.com/Nr-1000101/hidra/tree/main/dataset)
 
 | component | what it does | documentation | weights |
 |---|---|---|---|
-| [`internal_coords_encoder_decoder/`](internal_coords_encoder_decoder/) | SMILES → all-atom 3D structure, placed atom by atom as a Z-matrix. Single structures, conformer samples, and checked starting geometries for DFT optimisations. | [README](internal_coords_encoder_decoder/README.md) | **hidra2.0**: [hidra_model](https://drive.google.com/drive/folders/1k9opUXLRtr77vC5sCzTc2nyGYyFqqsZ6) (Google Drive) |
-| [`feature_encoder/`](feature_encoder/) | SMILES / SELFIES → properties of the DFT geometry: dimensionality, ring count, chirality, symmetry planes, point group, ring planarity, angles between ring planes | [README](feature_encoder/README.md) | [Google Drive](https://drive.google.com/drive/folders/1_sJkcARRjbuQdkclC0zKPkyn-_S9gcQW) |
+| [`internal_coords_encoder_decoder/`](internal_coords_encoder_decoder/) | SMILES → all-atom 3D structure, placed atom by atom as a Z-matrix. Single structures, conformer samples, and checked starting geometries for DFT optimisations. | [README](internal_coords_encoder_decoder/README.md) | **hidra2.0** and hidra1.0: [hidra_model](https://drive.google.com/drive/folders/1k9opUXLRtr77vC5sCzTc2nyGYyFqqsZ6) |
+| [`feature_encoder/`](feature_encoder/) | SMILES / SELFIES → properties of the DFT geometry: dimensionality, ring count, chirality, symmetry planes, point group, ring planarity, angles between ring planes | [README](feature_encoder/README.md) | [mol3D_models](https://drive.google.com/drive/folders/1_sJkcARRjbuQdkclC0zKPkyn-_S9gcQW) |
 
 Each component README covers the model, the software stack it was trained and tested with, installation, prediction
 and training.
@@ -29,7 +29,7 @@ python inference.py --checkpoint ../../hidra_model/hidra2.0.pt --vocab_file ../m
 cd ..
 
 # geometry properties (feature encoder weights from Google Drive)
-python feature_encoder/predict_properties.py --model best_model.pt --smiles "CC(=O)Nc1ccc(O)cc1"
+python feature_encoder/predict_properties.py --model all7props_smiles_8blocks.pt --smiles "CC(=O)Nc1ccc(O)cc1"
 ```
 
 ## Repository layout
@@ -40,7 +40,7 @@ python feature_encoder/predict_properties.py --model best_model.pt --smiles "CC(
 | `feature_encoder/` | feature encoder: training, inference, tests |
 | `mol3d_data/` | tokenizer vocabularies, property label definitions (`label_specs.json`); the data files themselves are not in git |
 | `external_data/` | scaffold splits, vocabulary building, download and conversion of the conformer data sets used by the RL fine-tune |
-| `lumi/`, `scripts/` | job environment for the LUMI supercomputer (SLURM, Singularity container); a template for other clusters |
+| `lumi/`, `scripts/py.sh` | job environment for the LUMI supercomputer (SLURM, Singularity container); a template for other clusters |
 | `environment/` | full package lists of the training and the tested environments |
 | `dataset/` | how the dataset was built |
 
@@ -50,7 +50,9 @@ python feature_encoder/predict_properties.py --model best_model.pt --smiles "CC(
 Paper: [authors], [journal] [volume], [pages] ([year]), doi:[DOI]
 Open-access version: [preprint link] -->
 
-Data: Molecule3D (Xu et al., arXiv:2110.01717) and PubChemQC (Nakata & Shimazaki, J. Chem. Inf. Model. 57, 1300 (2017)).
+Data: Molecule3D (Xu et al., arXiv:2110.01717) and PubChemQC (Nakata & Shimazaki, J. Chem. Inf. Model. 57, 1300 (2017)); for
+hidra2.0's RL fine-tune also GEOM, ConfSolv and Hessian QM9 (SMILES only; licences and research-use note in the
+`hidra_model` model card).
 
 ## License
 

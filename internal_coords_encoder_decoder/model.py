@@ -830,7 +830,7 @@ def perturb_prefix(prev: torch.Tensor, prev_mask: torch.Tensor, sigma: Tuple[flo
 
     Under teacher forcing the decoder reads the exact DFT prefix, down to milli-Angstrom and sub-degree detail it
     never sees in generation: input noise below the model's own generation error (r 5 mA, theta 1 deg, phi 2 deg)
-    doubles the teacher-forced RMSD (0.30 -> 0.64 A, round 6, trimurti/BOARD.md). Training on noisy inputs targets
+    doubles the teacher-forced RMSD (0.30 -> 0.64 A in an early experiment). Training on noisy inputs targets
     that sensitivity.
 
     Args:

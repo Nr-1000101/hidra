@@ -19,7 +19,7 @@ Choices (round 13):
   values. Torsion curvature is taken at the actual dihedral and clipped at 0.
 - Sage torsions were fitted together with 1-4 non-bonded terms that need partial charges; only the bonded terms
   are used here and the per-kind multipliers CALIBRATION, fitted against the DFT Hessians of Hessian QM9
-  (`thermal_calibration.py`), absorb the difference.
+  (`thermal_calibration.py`, research repository, not included), absorb the difference.
 - Noise is drawn in Z-matrix coordinates and rebuilt, so a rotation about a bond stays a rotation; correlated
   entries (the hydrogens of a methyl about the same bond) move together through the covariance.
 - Harmonic: meant for small amplitudes (300 K: ~0.03 A, ~3-4 deg, ~5-7 deg). Directions stiffer than nothing but
@@ -48,7 +48,7 @@ BOLTZMANN_KCAL_PER_MOL_K = 0.0019872043
 KCAL_PER_MOL_IN_EV = 0.0433641043
 SAGE_OFFXML = os.path.join(os.path.dirname(os.path.abspath(__file__)), "forcefields", "openff_unconstrained-2.3.0.offxml")
 TERM_KINDS = ("bond", "angle", "proper", "improper")
-# Stiffness multipliers per term kind, fitted with `python thermal_calibration.py --fit` on 1 000
+# Stiffness multipliers per term kind, fitted with `thermal_calibration.py --fit` (research repository, not included) on 1 000
 # train-split Hessian QM9 vacuum molecules at 300 K (2026-10-16; test-split report in DESIGN.md §12).
 CALIBRATION: Dict[str, float] = {"bond": 1.2224, "angle": 1.3269, "proper": 4.2799, "improper": 0.8779}
 MIN_STIFFNESS = 0.05  # kcal/mol/A^2; softer Cartesian modes get no noise (300 K: sqrt(kT / 0.05) ~ 3.5 A)

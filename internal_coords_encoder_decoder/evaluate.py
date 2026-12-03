@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Evaluate generated geometries against the reference (DFT) geometry: the metrics of trimurti/GOALS.md.
+"""Evaluate generated geometries against the reference (DFT) geometry: the project's evaluation metrics.
 
     string --parse_molecule/build_atom_sequence--> heavy-atom references + placement order
     generated Z-matrix --internal_to_cartesian--> heavy-atom coordinates in string order
@@ -7,9 +7,8 @@
 
 Per molecule: symmetric heavy-atom RMSD of the point decoding, of the teacher-forced estimate and of every
 sample; a clash flag per geometry (two heavy atoms >= 3 bonds apart closer than 2.0 A); the ring-closure deviation
-(round 20, `closure_deviation`: how far a ring-closing bond, which the Z-matrix tree never places directly, is from a
-normal length); the error decomposition
-(round 16): RMSD of the point's r and theta with the reference phi (`rmsd_gold_phi`, what local geometry leaves) and
+(`closure_deviation`: how far a ring-closing bond, which the Z-matrix tree never places directly, is from a
+normal length); the error decomposition: RMSD of the point's r and theta with the reference phi (`rmsd_gold_phi`, what local geometry leaves) and
 |delta phi| per heavy-atom dihedral by torsion class (rotatable / ring / other, `torsion_classes`) for the point and the
 best sample. Summary: mean and median point RMSD, best-of-N RMSD (N = 1, 8, 32, the first N samples), clash
 fractions, pooled per-class phi MAE and the share of dihedrals off by more than 30 deg.
@@ -31,17 +30,17 @@ Usage:
     # baseline: RDKit ETKDGv3+MMFF94 conformers for the same molecules, as a gen npz (point = first conformer); score it
     python evaluate.py baseline --molecules results/<dir>/molecules_scaffold_test_1000.npz --n_samples 32 --seed 42 \
         --workers 8 --output results/<dir>/gen_etkdg_mmff.npz
-    # distinct samples (round 17): draw 4 x 32, keep 32 conformers >= 0.25 A apart (the baseline takes the same flags)
+    # distinct samples: draw 4 x 32, keep 32 conformers >= 0.25 A apart (the baseline takes the same flags)
     python evaluate.py generate <checkpoint> --molecules <set.npz> --weights raw --oversample 4 --distinct_rmsd 0.25 --output <gen.npz>
     # score: RMSD and clashes of a gen npz (--data_files only for npz files without stored strings)
     python evaluate.py score results/<dir>/gen_<run>_raw.npz --output results/<dir>/score_<run>_raw.json [--workers 8]
     # compare: paired differences A - B per metric over the shared molecules, with standard errors (stratified sets: also
     # weighted, per tag and per largest-ring size)
     python evaluate.py compare results/<dir>/score_<run>_ema.json results/<dir>/score_<run>_raw.json [--output cmp.json]
-    # starts (round 24): the start `inference.py --start` would deliver, replayed on a stored generation (point + the first
+    # starts: the start `inference.py --start` would deliver, replayed on a stored generation (point + the first
     # --n_samples samples, --rule, MMFF repair, ETKDG fallback); writes a gen npz whose point is the start, to score / compare
     python evaluate.py starts results/<dir>/gen_<run>_T10k.npz --n_samples 32 --output results/<dir>/gen_<run>_T10kS32.npz --workers 16
-    # macrocycle set (round 24): every molecule of the split whose largest ring has >= 9 atoms
+    # macrocycle set: every molecule of the split whose largest ring has >= 9 atoms
     python evaluate.py molecules --data_files ... --n 100000 --min_ring 9 --workers 16 --output <dir>/molecules_scaffold_test_macro.npz
 
 The npz layout is the one of the 2026-10-09 audit: `indices` (rows of the concatenated data files), `n_atoms`,
@@ -1359,7 +1358,7 @@ def parse_args(argv=None):
                            help="Stratified over chemistry-space subsets (CHEMISTRY_TAGS) instead of uniform; SMILES")
     molecules.add_argument("--min_per_tag", type=int, default=300, help="Stratified: molecules per tag at least (or all it has)")
     molecules.add_argument("--min_ring", type=int, default=0,
-                           help="Only molecules whose largest ring has >= this many atoms (round 24 macrocycle set; 0: all)")
+                           help="Only molecules whose largest ring has >= this many atoms (9: the macrocycle set; 0: all)")
     molecules.add_argument("--workers", type=int, default=1, help="Processes for the pool's tags (--stratified) and ring sizes (--min_ring)")
     molecules.add_argument("--randomize_smiles_seed", type=int, default=None,
                            help="Write the molecules under random SMILES (robustness to the input string; SMILES only)")
@@ -1503,7 +1502,7 @@ def main(argv=None) -> Dict:
         for note in result["notes"]:
             print(f"note: {note}")
         print("s.e. covers molecule sampling only, not training seed or epoch snapshot (raw snapshots of one run differ by "
-              "up to ~0.1 A point RMSD, RUN_LOG 2026-10-12)")
+              "up to ~0.1 A point RMSD)")
         if args.output:
             with open(args.output, "w") as f:
                 json.dump(result, f, indent=1)

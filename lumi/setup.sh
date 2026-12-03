@@ -20,9 +20,9 @@ singularity exec "${HIDRA_SIF}" bash -c "
     # pin by importing: pip freeze lists the container's torch as 'torch @ file://...', not 'torch=='
     python -c 'import torch, numpy; print(\"torch==\" + torch.__version__); print(\"numpy==\" + numpy.__version__)' > '${HIDRA_VENV}/container-constraints.txt'
     pip install --quiet --upgrade pip
-    pip install --quiet -c '${HIDRA_VENV}/container-constraints.txt' rdkit selfies h5py ase pandas pyarrow networkx scikit-learn tblite==0.7.0
+    pip install --quiet -c '${HIDRA_VENV}/container-constraints.txt' rdkit selfies h5py ase pandas pyarrow scikit-learn tblite==0.7.0
     python - <<'PY'
-import torch, numpy, h5py, rdkit, selfies, ase, pandas, pyarrow, networkx, sklearn, tblite
+import torch, numpy, h5py, rdkit, selfies, ase, pandas, pyarrow, sklearn, tblite
 assert torch.version.hip is not None, 'torch is not the ROCm build from the container'
 print('torch', torch.__version__, '| HIP', torch.version.hip, '| numpy', numpy.__version__,
       '| rdkit', rdkit.__version__, '| selfies', selfies.__version__, '| h5py', h5py.__version__,

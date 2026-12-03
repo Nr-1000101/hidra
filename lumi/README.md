@@ -33,21 +33,22 @@ Check the budget with `lumi-allocations` and disk with `lumi-quota`.
 | `entry.sh` | runs inside the container: activates the venv, sets `ROCR_VISIBLE_DEVICES=$SLURM_LOCALID` per task |
 | `setup.sh` | one-time: builds the venv (incl. tblite for the RL fine-tune), checks the ROCm torch and the imports |
 
-Job scripts live with the code they run: `internal_coords_encoder_decoder/{preprocess,train}.sh`.
+Job scripts live with the code they run: `internal_coords_encoder_decoder/{preprocess,train,rl}.sh`,
+`external_data/{download,prepare}.sh`.
 
 ## One-time setup
 
 1. **Configure.** `lumi/env.sh` and the `#SBATCH --account` lines of
-   `internal_coords_encoder_decoder/preprocess.sh`, `train.sh` and `external_data/prepare.sh` and `rl.sh`
+   `internal_coords_encoder_decoder/preprocess.sh`, `train.sh`, `rl.sh` and `external_data/prepare.sh`
    name the project: replace `[insert your project id]` with yours. `HIDRA_SIF` is pinned to a dated image (the one `…-latest.sif` resolved to on
    2026-10-03); after changing it, rebuild the venv. `HIDRA_VENV` lives under `/project/<id>/`, not `$HOME`.
 2. **Copy.** Repository to `/project/<id>/hidra`. `mol3d_data/*.h5` into `hidra/mol3d_data/`
    (or keep it on `/scratch/<id>/` and symlink). `ic/` and `results/` are large: symlink them
    to `/scratch/<id>/`.
 3. **Build the environment** on a login node: `bash lumi/setup.sh`. Creates a venv on top of the
-   LUMI AI Factory PyTorch container with `--system-site-packages`, installs only rdkit, selfies
-   and h5py, pins the container's torch and numpy so pip cannot replace them, asserts the HIP
-   build, runs the decoder test suite on CPU.
+   LUMI AI Factory PyTorch container with `--system-site-packages`, installs rdkit, selfies, h5py,
+   ase, pandas, pyarrow, scikit-learn and tblite (GFN2-xTB, for the RL fine-tune), pins the container's torch and
+   numpy so pip cannot replace them, asserts the HIP build and checks that every package imports.
 4. **Check a GPU** (a few minutes of `dev-g`):
    ```bash
    source lumi/env.sh
@@ -64,9 +65,9 @@ Run from `internal_coords_encoder_decoder/`.
 |---|---|---|
 | preprocess | `mkdir -p ic && sbatch preprocess.sh` | LUMI-C, 127 workers; `MODE=selfies sbatch preprocess.sh` for SELFIES |
 | smoke test | `mkdir -p results && EXTRA_ARGS="--max_molecules 200000 --epochs 1" sbatch -p dev-g -t 01:00:00 train.sh` | expect 8 ranks, RCCL init lines, s/step, memory |
-| train | `sbatch train.sh` | `standard-g`, 1 node, 8 GCDs, batch 64/GCD = 512, ≤ 48 h |
-| resume | `RUN_NAME=<run> sbatch train.sh` with the first job's `EPOCHS`, `MODE`, `ATOM_ORDER`, `RECIPE`, `EXTRA_ARGS` (`SPLIT=source` for a run started before 2026-10-20 without `--split scaffold`; `RECIPE=none` for a run started before 2026-10-23, when train.sh began adding the default recipe: R0 prefix noise + `--randomize_smiles 0.5` for SMILES without graph bias or `EXTERNAL=1`) | an existing `results/<run>/last_checkpoint.pt` is always continued (`RESUME=` overrides the path); epoch count, LR schedule and `best_generation.pt` continue; train.py refuses any changed model/loss/train/data field except `--max_hours --num_workers --log_every --compile --ema_decay --snapshot_every --output_dir` (`training.RESUME_FREE_FIELDS`); to train longer, a new run with `--init_from` |
-| fine-tune | `RUN_NAME=<run> EXTERNAL=1 EPOCHS=400 MAX_HOURS=23.5 EXTRA_ARGS="--split scaffold --condition --init_from <pretraining checkpoint> --lr 1e-4 --warmup_steps 500 ... [--trainable decoder\|lora\|heads]" ../scripts/submit.sh --approved -t 24:00:00 train.sh` | conformer ensembles + mol3d; recipes, partial fine-tuning and how the runs are judged: `internal_coords_encoder_decoder/DESIGN_finetuning.md` §3.7, §6 |
+| train | `sbatch train.sh` (hidra1.0's recipe: `RECIPE=sota_candidate EPOCHS=350 MAX_HOURS=23.5 sbatch train.sh`, a chain of 24 h jobs, below) | `standard-g`, 1 node, 8 GCDs, batch 64/GCD = 512, ≤ 48 h |
+| resume | `RUN_NAME=<run> sbatch train.sh` with the first job's `EPOCHS`, `MODE`, `ATOM_ORDER`, `RECIPE`, `EXTRA_ARGS` | an existing `results/<run>/last_checkpoint.pt` is always continued (`RESUME=` overrides the path); epoch count, LR schedule and `best_generation.pt` continue; train.py refuses any changed model/loss/train/data field except `--max_hours --num_workers --log_every --compile --ema_decay --snapshot_every --output_dir` (`training.RESUME_FREE_FIELDS`); to train longer, a new run with `--init_from` |
+| fine-tune | `RUN_NAME=<run> EXTERNAL=1 EPOCHS=400 MAX_HOURS=23.5 EXTRA_ARGS="--split scaffold --condition --init_from <pretraining checkpoint> --lr 1e-4 --warmup_steps 500 ... [--trainable decoder\|lora\|heads]" sbatch -t 24:00:00 train.sh` | conformer ensembles + mol3d; recipes, partial fine-tuning and how the runs are judged: `internal_coords_encoder_decoder/DESIGN_finetuning.md` §3.7, §6 |
 | monitor | `squeue --me` · `tail -f results/train_<jobid>.out` · `results/<run>/training_log.jsonl` | one JSON line per epoch |
 
 `EXTRA_ARGS` is appended last, and argparse keeps the last value, so `--epochs` there overrides
@@ -82,7 +83,7 @@ every epoch (atomically), and the next job continues it. Submit all links at onc
 export RUN_NAME=<run> EPOCHS=<total> MAX_HOURS=23.5 MODE=smiles ATOM_ORDER=<order> EXTRA_ARGS="<flags>"
 dep=()
 for link in 1 2 3; do
-    jid=$(../scripts/submit.sh --approved --parsable -t 24:00:00 "${dep[@]}" train.sh | tail -n 1)
+    jid=$(sbatch --parsable -t 24:00:00 "${dep[@]}" train.sh | cut -d';' -f1)
     [[ "${jid}" =~ ^[0-9]+$ ]] || { echo "link ${link} not submitted: ${jid}"; break; }
     echo "link ${link}: ${jid}"; dep=(--dependency=afterany:${jid})
 done

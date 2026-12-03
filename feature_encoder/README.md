@@ -27,7 +27,16 @@ multi-task learning), with optional cross-attention feedback from earlier predic
 - **Class definitions and binning:** `mol3d_data/label_specs.json`.
 - **Tokenizer:** `mol3d_data/smiles_vocab.json` (v1, 166 tokens) or `mol3d_data/selfies_vocab.json` (109 tokens), with
   `feature_encoder/tokenizers.py`.
-- **Weights:** `best_model.pt` on [Google Drive](https://drive.google.com/drive/folders/1_sJkcARRjbuQdkclC0zKPkyn-_S9gcQW).
+- **Weights** on [Google Drive](https://drive.google.com/drive/folders/1_sJkcARRjbuQdkclC0zKPkyn-_S9gcQW), two models with
+  the same architecture (d_model 512, 8 encoder blocks, all seven heads on the last block, 33 M parameters; batch 256,
+  OneCycle learning rate 3e-5 base):
+
+  | file | input | vocabulary | trained epochs |
+  |---|---|---|---|
+  | `all7props_smiles_8blocks.pt` | kekulized isomeric SMILES | `smiles_vocab.json` (166) | 99 |
+  | `all7props_selfies_8blocks.pt` | SELFIES without stereochemistry | `selfies_vocab.json` (109) | 100 |
+
+  Each file (338 MB) also holds the optimizer state, so training can be resumed from it.
 
 ## Software stack
 
@@ -65,7 +74,7 @@ Check that the weights match the vocabulary. `vocab_size` 166 means a SMILES mod
 
 ```python
 import torch
-ck = torch.load("best_model.pt", map_location="cpu", weights_only=False)
+ck = torch.load("all7props_smiles_8blocks.pt", map_location="cpu", weights_only=False)
 print(ck["vocab_size"], ck["d_model"], ck["n_encoder_blocks"], [p["name"] for p in ck["property_configs"]])
 ```
 
@@ -75,11 +84,17 @@ The tokenizer does not normalise input. Unknown pieces are handled silently, wit
 
 - **Aromatic lowercase atoms (`c`, `n`, `o`) are dropped.** The SMILES pattern matches upper-case element symbols only.
   Give kekulized SMILES (`C1=CC=CC=C1`, not `c1ccccc1`).
-- **Tokens outside the vocabulary become `<unk>`.** v1 has no `#` (triple bond), `/` or `\` (E/Z bonds); they were
-  `<unk>` in training too.
+- **Tokens outside the vocabulary become `<unk>`.** The SMILES v1 vocabulary has no `#` (triple bond), `/` or `\` (E/Z
+  bonds); they were `<unk>` in training too. The SELFIES model was trained on SELFIES *without* stereochemistry, so
+  stereo tokens such as `[C@H1]` are `<unk>` for it.
 
-`feature_encoder/predict_properties.py` normalises SMILES with RDKit (canonical, kekulized, isomeric: the training form) and reports the
-number of `<unk>` tokens per molecule. To do it yourself:
+`feature_encoder/predict_properties.py` rewrites SMILES input into each model's training form and reports the number of
+`<unk>` tokens per molecule:
+- SMILES model: canonical, kekulized, isomeric SMILES;
+- SELFIES model: SELFIES encoded from the canonical, kekulized SMILES without stereochemistry (as in
+  `dataset/scripts/data_mine.ipynb`), under the project's SELFIES constraints.
+
+To do it yourself for the SMILES model:
 
 ```python
 from rdkit import Chem
@@ -90,19 +105,21 @@ Chem.MolToSmiles(mol, kekuleSmiles=True)      # 'OC1=CC=CC=C1'
 ## Predict
 
 **`feature_encoder/predict_properties.py`** (recommended) covers every property kind, normalises SMILES, takes many molecules, writes
-JSON and supports SELFIES models:
+JSON and works with both models. It tells them apart by their vocabulary size (166 SMILES, 109 SELFIES); `--mode`
+overrides that.
 
 ```bash
-python feature_encoder/predict_properties.py --model best_model.pt --smiles "c1ccc2ccccc2c1" "C[C@H](N)C(=O)O" --json predictions.json
-python feature_encoder/predict_properties.py --model best_model.pt --input_file molecules.txt --json predictions.json
-python feature_encoder/predict_properties.py --model selfies_model.pt --mode selfies --smiles "[C][C][O]"
+python feature_encoder/predict_properties.py --model all7props_smiles_8blocks.pt --smiles "c1ccc2ccccc2c1" "C[C@H](N)C(=O)O" --json predictions.json
+python feature_encoder/predict_properties.py --model all7props_smiles_8blocks.pt --input_file molecules.txt --json predictions.json
+python feature_encoder/predict_properties.py --model all7props_selfies_8blocks.pt --smiles "c1ccc2ccccc2c1"      # SMILES in, converted
+python feature_encoder/predict_properties.py --model all7props_selfies_8blocks.pt --selfies "[C][C][O]"           # SELFIES used as given
 ```
 
 ```python
 import sys; sys.path.insert(0, "feature_encoder")        # from the repository root
 from predict_properties import load_predictor, predict
-predictor = load_predictor("best_model.pt")             # mode="selfies" for a SELFIES model
-rows = predict(predictor, ["c1ccc2ccccc2c1"])
+predictor = load_predictor("all7props_smiles_8blocks.pt")   # or all7props_selfies_8blocks.pt
+rows = predict(predictor, ["c1ccc2ccccc2c1"])              # SMILES; SELFIES: predict(..., input_mode="selfies")
 rows[0]["point_group"]["label"], rows[0]["point_group"]["probabilities"]
 rows[0]["planar_fit_error"]       # Å, one value per ring
 rows[0]["ring_plane_angles"]      # degrees, one value per ring pair
@@ -110,17 +127,16 @@ rows[0]["unknown_tokens"]         # > 0: part of the string was not in the vocab
 ```
 
 The per-ring heads always emit fixed-length vectors (15 and 105 values). Only the first n_rings (or
-n_rings·(n_rings−1)/2) entries are meaningful. `predict_properties.py` cuts them using RDKit's ring count of the input.
+n_rings·(n_rings−1)/2) entries are meaningful. `predict_properties.py` cuts them using RDKit's ring count of the molecule.
 
 **`feature_encoder/inference.py`**, the original one-molecule command line, has three limitations:
 - It works only for models trained *without* `planar_fit_error` and `ring_plane_angles`. With them, which is the
   default property set, it stops with `RuntimeError: a Tensor with 105 elements cannot be converted to Scalar`.
 - It does not normalise input.
-- It assumes SMILES, because the training script does not store the input mode. For SELFIES, use
-  `feature_encoder/predict_properties.py --mode selfies`.
+- It assumes SMILES, because the training script does not store the input mode, so it cannot load the SELFIES model.
 
 ```bash
-python feature_encoder/inference.py --model best_model.pt --smiles "OC1=CC=CC=C1" --show-all-probs
+python feature_encoder/inference.py --model <model trained without the per-ring heads> --smiles "OC1=CC=CC=C1" --show-all-probs
 ```
 
 ## Train
@@ -139,6 +155,38 @@ python feature_encoder/transformer.py \
 
 This example uses the script's defaults. The settings of a trained checkpoint are stored in its `training_args`,
 `d_model`, `n_encoder_blocks` and `property_configs`.
+
+**Reproducing the released models.** Their checkpoints record 8 encoder blocks, d_model 512, batch 256, base learning
+rate 3e-5 with the OneCycle schedule (10 % warm-up), 99 (SMILES) / 100 (SELFIES) epochs, and all seven heads on the last
+block without cross-attention. Options not recorded in the checkpoint (loss function, early stopping) are assumed to
+be the defaults.
+
+```bash
+python feature_encoder/transformer.py --mol_files ... --feat_files ... --mode smiles \
+    --d_model 512 --n_encoder_blocks 8 --batch_size 256 --lr 3e-5 --scheduler onecycle --warmup_pct 0.1 --epochs 100 \
+    --save_dir runs/fe_smiles
+```
+
+The released models were trained before the October 2026 string corrections of the data (inferred: they use the v1
+vocabularies, and the feature-encoder code predates the corrections; the checkpoints do not record their input files).
+They saw the strings now stored as `smiles_original` (SMILES model) and `selfies_nostereo_original` (SELFIES model,
+without stereochemistry). `transformer.py` reads the `smiles` / `selfies` columns, which now hold the corrected
+strings; the `selfies` column also carries stereochemistry, which the v1 SELFIES vocabulary does not have (about half
+of the molecules would get `<unk>` tokens). To train on the strings the released models saw, put them under the column
+names the script reads, in copies of the molecule files:
+
+```python
+import h5py, shutil
+for k in (1, 2, 3, 4):
+    copy = f"mol3d_data/fe_input/mol3d_mil{k}.h5"                     # create mol3d_data/fe_input/ first
+    shutil.copy(f"mol3d_data/mol3d_mil{k}.h5", copy)
+    with h5py.File(copy, "r+") as f:
+        for target, source in (("smiles", "smiles_original"), ("selfies", "selfies_nostereo_original")):
+            del f[target]
+            f.copy(source, target)                              # same string type as the original column
+```
+
+Then pass `--mol_files mol3d_data/fe_input/mol3d_mil{1,2,3,4}.h5`. The label files are unchanged.
 
 - Properties: `--properties` (default: all seven).
 - Where heads attach: `--attach_at_block`, or per property `--property_attach_blocks dimension:0 ring_count:1 …`.

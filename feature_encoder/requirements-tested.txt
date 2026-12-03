@@ -5,5 +5,5 @@ numpy==2.3.5
 h5py==3.16.0
 selfies==2.2.0
 scikit-learn==1.9.1
-# RDKit is not imported by the feature encoder; it is needed only to normalise input SMILES (TUTORIAL section 3):
+# RDKit: input normalisation in predict_properties.py (README "Input strings"):
 rdkit==2026.3.6

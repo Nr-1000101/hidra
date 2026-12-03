@@ -171,7 +171,7 @@ continued.
 ```bash
 ../scripts/py.sh internal_coords_encoder_decoder rl.py calibrate --data_files ic/mol3d_mil{1,2,3,4}_smiles_internal_coords.h5 \
     --n 10000 --workers 16 --output results/rl_run/limits.json          # login node: GeometryLimits from DFT references
-RUN_NAME=rl_run ../scripts/submit.sh --approved rl.sh         # 24 h; the same command again continues it
+RUN_NAME=rl_run sbatch rl.sh         # 24 h; the same command again continues it
 RUN_NAME=rl_run_v2 EXTRA_ARGS="--energy gfn2_mmff --reward_tau_kcal 1.0 --advantage_std_floor 0.1" ...
 ```
 

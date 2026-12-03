@@ -3,12 +3,9 @@
 > Labels such as "E25", "study X", "round 24" or "PENDING 4a", and links to `ideas/`, `analysis/`, `EXPERIMENTS.md` or
 > `benchmark_dft/`, refer to the project's research log and analysis tools, which are not part of this repository.
 
-Status (2026-11-04, round 27): decisions D1–D6 are made (`../trimurti/archive/PENDING_decided_2026-10-04_to_2026-11-18.md`); phases 1–5 and the warm
-start are done (phases 2–4 on 2026-10-16, decoder CHANGELOG; smokes and runs in `../lumi/RUN_LOG.md`); the next fine-tune starts
-from the base model hidra1.0 (§6).
-The medium input is a learned embedding per medium until PENDING F2 decides on physical descriptors. Rewritten in Trimurti round 7 to the decided state; the superseded
-proposal (prefix tokens, a vocabulary extension with embedding growth) is in git history. Inputs: `../external_data/README.md`,
-`../ideas/10_conformers_and_media_risks.md` (conditioning and risks), decoder DESIGN §9 (distributional heads).
+Conditioned fine-tuning of a pretrained model (for example hidra1.0) on conformer ensembles with a medium and source
+condition (`train.py --condition`). Data: `../external_data/README.md`; distributional heads: `DESIGN.md` §9. The medium
+input is a learned embedding per medium. hidra2.0 does not use this fine-tune; the c200 model it produced is not released.
 
 ## 1. What changes
 
@@ -21,7 +18,7 @@ geometries in 4 media). The model then learns a distribution of conformers per (
 - a medium and source condition (phase 3);
 - per-source and per-medium ensemble metrics (phase 4).
 
-## 2. Decisions (summary; the rows in PENDING_DECISIONS are authoritative)
+## 2. Design decisions
 
 | # | decided |
 |---|---|
@@ -200,7 +197,7 @@ unseen-solvent baseline (null) for the descriptor stage:
 cd internal_coords_encoder_decoder
 RUN_NAME=finetune_hidra1_<date> MODE=smiles RECIPE=sota_candidate EXTERNAL=1 EPOCHS=100 MAX_HOURS=23.5 \
 EXTRA_ARGS="--condition --holdout_media dmf,isopropanol,chloroform,cyclohexan --init_from results/hidra1_0/best_model.pt --lr 1e-4 --warmup_steps 500" \
-  ../scripts/submit.sh --approved -t 12:00:00 train.sh
+  sbatch -t 12:00:00 train.sh
 ```
 A dev-g smoke of the same command with `EPOCHS=1 MAX_HOURS=0.45` (`-p dev-g -t 00:30:00`) comes first: epoch time with the binned
 heads and memory (RUN_LOG). Judging the result: `evaluate.py ensembles` on the snapshots and on hidra1.0 (paired `compare`), and

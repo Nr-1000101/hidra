@@ -201,7 +201,7 @@ Other sizes need no code: `train.sh` passes `EXTRA_ARGS` after its size flags an
 `RUN_NAME=large_smiles EXTRA_ARGS="--d_model 768 --n_heads 12 --n_encoder_layers 8 --n_decoder_layers 8
 --d_feedforward 3072 --lr 2e-4 --rtheta_head gaussian --phi_head von_mises" sbatch train.sh`. Set `RUN_NAME` (the
 default is `base_*`) and compare against base at equal epochs with `evaluate.py compare` on the same molecules.
-Evidence against expecting much from size (round 5, `trimurti/BOARD.md`): over 150 epochs the base model's
+Evidence against expecting much from size (an early experiment): over 150 epochs the base model's
 teacher-forced fit keeps improving (vM val loss −3.32 → −3.86, TF φ MAE 8.3° → 5.4°) while generation does not
 (gen RMSD 1.10 → 1.12 Å, AR φ MAE 33°), and train loss falls below val loss for the regression and binned heads.
 
@@ -439,7 +439,7 @@ deviations capped at 30° (a harmonic well is no description of a torsion beyond
 model's job). Noise is drawn on (r, θ, φ) and rebuilt with `internal_to_cartesian`, so rotations stay rotations and the
 hydrogens of a methyl move together through the covariance.
 
-**Calibration** (`python thermal_calibration.py --fit`): the multipliers minimise the per-class mean squared log ratio force field / DFT (six classes r, θ, φ × heavy, H, equal weight) over 1 000 train-split molecules;
+**Calibration** (`thermal_calibration.py --fit`, a script of the research repository, not included here): the multipliers minimise the per-class mean squared log ratio force field / DFT (six classes r, θ, φ × heavy, H, equal weight) over 1 000 train-split molecules;
 reported on 500 test-split molecules:
 
 multipliers bond 1.22, angle 1.33, proper torsion 4.28 (the missing 1-4 stiffness), improper 0.88.

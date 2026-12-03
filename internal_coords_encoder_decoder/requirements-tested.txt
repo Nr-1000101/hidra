@@ -6,10 +6,11 @@ numpy==2.3.5
 h5py==3.16.0
 rdkit==2026.3.6
 selfies==2.2.0
-# Used by some modules and tests (graph checks, metrics, figures, Hessian-QM9 reader):
-networkx==3.6.1
+# Feature encoder (metrics):
 scikit-learn==1.9.1
-matplotlib==3.11.2
-pyarrow==26.0.1
+# Converting the conformer data sets (external_data/: ConfSolv tables, Hessian QM9 arrow files);
+# versions of the LUMI environment:
+pandas==2.3.3
+pyarrow==25.0.0
 # RL fine-tune only (rl.py, GFN2-xTB energies); not needed for inference:
 # tblite==0.7.0

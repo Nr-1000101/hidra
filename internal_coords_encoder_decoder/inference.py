@@ -40,7 +40,7 @@ Usage:
 
 `--start` writes one all-atom starting geometry per molecule for a DFT or other quantum-chemistry optimisation
 (`predict_starts`): the point decoding and `--start_samples` samples (default 32) are ranked by `selection.py`'s
-gate_consensus rule (no clash, rings closed, then the geometry closest to the others; E23), and the first that is the
+gate_consensus rule (no clash, rings closed, then the geometry closest to the others), and the first that is the
 string's molecule (bonds perceived from distances and the specified stereo, `structure_checks.py`), as is or after an
 MMFF94 repair, is written, else ETKDG+MMFF. `--start_rule point_first` restores the round-22 rule (the point decoding
 if it passes, samples only when it fails). The xyz comment line
@@ -48,7 +48,7 @@ holds the charge, multiplicity, source and checks (ORCA `* xyzfile <charge> <mul
 a Gaussian input); SDF records carry them as properties. Inputs the model cannot place (several fragments, tokens
 outside the vocabulary, too many atoms) are skipped with a message on stderr; a net charge is warned about (the
 training molecules are neutral). Reported metrics come from `evaluate.py generate`, which runs under bf16 autocast;
-this CLI runs in float32 unless `--bf16` (the two agree on T1 within 0.003 Å, EXPERIMENTS.md E25).
+this CLI runs in float32 unless `--bf16` (the two agree within 0.003 Å on a 1 000-molecule test set).
 """
 
 from __future__ import annotations
@@ -371,7 +371,7 @@ def domain_problems(string: str, tokenizer: SequenceTokenizer, model, exclude_hy
 
     Refusals: several fragments ('.'), tokens outside the vocabulary (encoded as <unk>, the geometry would be silently
     wrong), more tokens or atoms than the model's position tables (`max_tokens`, `max_atoms`), a string that does not
-    parse into an atom sequence. Warning: a net charge (every training molecule is neutral, CLAUDE.md "Data").
+    parse into an atom sequence. Warning: a net charge (every training molecule is neutral).
 
     Args:
         string: a model string (`model_strings` output) in `tokenizer.mode`.
@@ -572,7 +572,7 @@ def parse_args(argv=None):
                    help=f"--start: samples per molecule, 0-{MAX_START_SAMPLES} (point_first: only when the point fails)")
     p.add_argument("--start_rule", choices=START_RULES, default=DEFAULT_START_RULE,
                    help="--start: point_first (default) takes the checked point and samples only when it fails; gate_consensus "
-                        "ranks the point and the samples (selection.py, E23)")
+                        "ranks the point and the samples (selection.py)")
     p.add_argument("--kv_cache", action="store_true", help="Cached generation (cached_generation.py; same output up to rounding, faster)")
     p.add_argument("--bf16", action="store_true",
                    help="Generate under bf16 autocast, as evaluate.py generate does by default (GPU); default float32")

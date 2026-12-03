@@ -79,11 +79,11 @@ def parse_args(argv=None) -> argparse.Namespace:
     g.add_argument("--ring_oversample", type=int, default=1,
                    help=f"Visits per epoch of the training molecules whose largest ring has >= {RING_OVERSAMPLE_MIN_SIZE} atoms "
                         "(sampling.RepeatedRowSampler; with conformer ensembles sampling.ConformerGroupSampler: such "
-                        "mol3d rows and ensemble molecules are drawn k times per epoch; 1: off; round 20, round 27)")
+                        "mol3d rows and ensemble molecules are drawn k times per epoch; 1: off)")
     g.add_argument("--max_molecules", type=int, default=None, help="Use only the first N molecules (debugging)")
     g.add_argument("--train_fraction", type=float, default=1.0,
                    help="Train on a seeded random fraction of the training split (validation / test unchanged; fractions of one "
-                        "seed are nested; single-structure data only; data-scaling study E22, round 21); 1.0: all")
+                        "seed are nested; single-structure data only); 1.0: all")
 
     g = p.add_argument_group("model")
     g.add_argument("--d_model", type=int, default=512)
@@ -108,10 +108,10 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="Head output projections in bf16 under autocast, as runs before 2026-10-12 (quantises r/theta/phi)")
     g.add_argument("--decoder_inputs", type=int, choices=(1, 2, 3), default=2,
                    help="Decoder step inputs: 1 original; 2 adds hydrogen counts and the full record of the placed atom; "
-                        "3 adds the ring-closure target (position of the ring atom to close onto, bonds left; round 20)")
+                        "3 adds the ring-closure target (position of the ring atom to close onto, bonds left)")
     g.add_argument("--phi_scan_bins", type=int, default=0,
                    help="Phi scan decoder input with this many probe dihedrals (nearest earlier atom and N/O around each "
-                        "possible position of the atom; round 21, arm A10); 0 = off")
+                        "possible position of the atom); 0 = off")
     g.add_argument("--graph_bias", action="store_true",
                    help="Learned self-attention bias per layer, head and graph hop distance (encoder and decoder)")
     g.add_argument("--graph_max_hop", type=int, default=5, help="Graph bias: largest hop distance with its own class")
@@ -125,7 +125,7 @@ def parse_args(argv=None) -> argparse.Namespace:
                         "from a conditioned --init_from checkpoint")
     g.add_argument("--holdout_media", default="",
                    help="--condition: comma-separated media left out of the model (no id: they map to the null id) and never "
-                        "drawn for training; validation and ensemble metrics still score them, under null (round 28: unseen-"
+                        "drawn for training; validation and ensemble metrics still score them, under null (an unseen-"
                         "solvent test for descriptor conditioning)")
 
     g = p.add_argument_group("loss")

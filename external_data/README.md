@@ -4,8 +4,7 @@ Download and convert three external datasets into the format the decoder's `prep
 conformer weights per medium and leak-free splits shared with the mol3d pretraining data.
 They supply the conformer pool of the RL fine-tune (`rl.py pool_file`) and the conformer fine-tuning data.
 
-**Status (2026-10-13, LUMI):** GEOM, ConfSolv and Hessian QM9 are converted, split and preprocessed (format 3 since
-2026-10-14, string order). Converters use the crash-safe `ordered_parallel_map` from
+Converters use the crash-safe `ordered_parallel_map` from
 `preprocess.py` (no `multiprocessing.Pool`: a worker segfault raises instead of hanging the job). The
 report's vocabulary check uses `smiles_vocab_v2.json`; `smiles_vocab_v2.json` / `selfies_vocab_v2.json` cover every converted string, so fine-tuning needs no vocabulary change. The SELFIES constraints now live in `molecule_graph.SELFIES_CONSTRAINTS` (applied on import).
 
@@ -19,8 +18,7 @@ report's vocabulary check uses `smiles_vocab_v2.json`; `smiles_vocab_v2.json` / 
 
 ## Run on LUMI
 
-From `external_data/`, after `bash ../lumi/setup.sh` (re-run it once: it now also installs `ase`,
-`pandas`, `pyarrow`):
+From `external_data/`, after `bash ../lumi/setup.sh`:
 
 | step | command | where / time |
 |---|---|---|

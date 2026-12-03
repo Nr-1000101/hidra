@@ -20,7 +20,7 @@ SMILES ──tokens──▶ Encoder ──memory──▶ Decoder (one step per
 
 | | |
 |---|---|
-| released model | **hidra2.0**, folder [hidra_model](https://drive.google.com/drive/folders/1k9opUXLRtr77vC5sCzTc2nyGYyFqqsZ6) on Google Drive: `hidra2.0.pt` (190 MB, fp32), its vocabulary, model card and `SHA256SUMS` |
+| released models | folder [hidra_model](https://drive.google.com/drive/folders/1k9opUXLRtr77vC5sCzTc2nyGYyFqqsZ6) on Google Drive: **hidra2.0** (`hidra2.0.pt`, the main model) and **hidra1.0** (`hidra1.0.pt`, the pretrained base model, closest to the DFT reference structures), 190 MB each (fp32), with their vocabulary, model card and `SHA256SUMS` |
 | tokenizer | `mol3d_data/smiles_vocab_v2.json` (243 SMILES tokens) + `tokenizers.py` |
 | architecture | pre-LN transformer, d_model 512, 8 heads, 6 encoder + 6 decoder layers, FFN 2048; binned output heads (r 960, θ 360, φ 720 bins, heads in fp32); 47.6 M parameters |
 | input | one neutral molecule, ≤ 128 atoms with hydrogens, ≤ 192 tokens |
@@ -35,7 +35,10 @@ SMILES ──tokens──▶ Encoder ──memory──▶ Decoder (one step per
    - 16 molecules × 16 samples per step.
    - Reward: valid structures first, then lower GFN2-xTB energy at the sample's MMFF minimum.
    - KL penalty to hidra1.0 (β 0.05) plus the supervised loss as an anchor; lr 1e-5.
-   - The pool was enriched in macrocycles, molecules with ≥ 3 H-bond donors, single aromatic rings and halogens.
+   - The molecules it sampled came from the Molecule3D training split and from four conformer data sets (GEOM-drugs,
+     GEOM-QM9, ConfSolv, Hessian QM9; their SMILES only, as prompts), enriched in macrocycles, molecules with ≥ 3 H-bond
+     donors, single aromatic rings and halogens. Hessian QM9 is licensed CC BY-NC-ND 4.0, so hidra2.0 is released for
+     research use; hidra1.0 is trained on the Molecule3D fork only (model card in `hidra_model`).
    - Released state: step 57 000.
 
 Vocabularies: `smiles_vocab_v2.json` (243 tokens) and `selfies_vocab_v2.json` (361) cover every string of the training
@@ -68,7 +71,7 @@ MMFF or falls back to ETKDG, and records which in its `source` field.
 | Python | 3.12.3 | 3.11.7 |
 | torch | 2.10.0+rocm7.0 (LUMI AI Factory container `lumi-multitorch-full-u24r70f21m50t210-20260807_115122.sif`) | 2.10.0+cpu (PyPI) |
 | numpy · h5py · rdkit · selfies | 2.3.5 · 3.16.0 · 2026.3.6 · 2.2.0 | 2.3.5 · 3.16.0 · 2026.3.6 · 2.2.0 |
-| networkx · scikit-learn | 3.6.1 · 1.9.0 | 3.6.1 · 1.9.1 |
+| scikit-learn (feature encoder) · pandas · pyarrow (data conversion) | 1.9.0 · 2.3.3 · 25.0.0 | 1.9.1 · — · — |
 | tblite (RL fine-tune only) | 0.7.0 | — |
 
 Full package lists: `../environment/`. Pinned set: `requirements-tested.txt`. Python ≥ 3.10.
@@ -160,9 +163,13 @@ numbering, match through the bonds, for example `mol.GetSubstructMatch(your_mol)
 **Checkpoint format.** `torch.load(path, map_location="cpu", weights_only=False)` returns a dict:
 - `model`: the state dict.
 - `configs`: `model` (architecture, rebuilt by `model.ModelConfig.from_dict`), `data`, `loss`, `train` and `rl` (the
-  training settings), `argv`, `code` (git commit).
-- `state`: `rl_step`.
+  training settings; `rl` only in hidra2.0), `argv`, `code` (git commit).
+- `state`: `rl_step` (hidra2.0) or `epoch` (hidra1.0).
 - `release`: provenance.
+
+`inference.py` takes the vocabulary from `--vocab_file`. `evaluate.py` and `rl.py` read the file name stored in the
+checkpoint (`smiles_vocab_v2.json`) relative to the working directory: copy `../mol3d_data/smiles_vocab_v2.json` into
+`internal_coords_encoder_decoder/` before using them with a released checkpoint.
 
 ## Train
 
@@ -189,7 +196,8 @@ torchrun --nproc_per_node 8 train.py --data_files ic/mol3d_mil{1,2,3,4}_smiles_i
     --rtheta_head binned --phi_head binned --n_phi_bins 720 --phi_smoothing_deg 1.0 --ring_oversample 4 \
     --generate_eval_molecules 0 --sample_eval_molecules 0 --snapshot_every 10 --max_hours 23.5
 
-# 4. RL fine-tune = hidra2.0 (pip install tblite==0.7.0; one GPU + about 28 CPU cores)
+# 4. RL fine-tune = hidra2.0 (pip install tblite==0.7.0; one GPU + about 28 CPU cores). It starts from hidra1.0: the
+#    result of step 3, or hidra1.0.pt from hidra_model (pass it to --checkpoint).
 python rl.py calibrate --data_files ic/mol3d_mil{1,2,3,4}_smiles_internal_coords.h5 --n 10000 --workers 16 \
     --output results/rl_hidra1_v3/limits.json      # or copy rl/limits.json from hidra_data (the values used)
 python rl.py pool_file --files ic/external/{geom_drugs,confsolv,geom_qm9,hessian_qm9}_smiles_internal_coords.h5 \
@@ -200,8 +208,17 @@ python rl.py train --checkpoint results/hidra1_0/best_model.pt --data_files ic/m
     --energy gfn2_mmff --reward_tau_kcal 1.0 --advantage_std_floor 0.1 --steps 130000
 ```
 
-**On a SLURM cluster** the same steps run as `sbatch preprocess.sh`, `sbatch train.sh` and `sbatch rl.sh`. These job
-scripts and `../lumi/` were written for the LUMI supercomputer (AMD GPUs, Singularity container). On another system:
+**On a SLURM cluster** the same steps run as job scripts, from this folder:
+
+```bash
+sbatch preprocess.sh
+RECIPE=sota_candidate EPOCHS=350 MAX_HOURS=23.5 sbatch train.sh        # hidra1.0's recipe; a chain of 24 h jobs: ../lumi/README.md
+RUN_NAME=rl_hidra2 INIT=results/hidra1_0/best_model.pt LIMITS=<limits.json> EXTRA_ARGS="--pool_files ic/external/rl_pool_train_smiles_internal_coords.h5 \
+    --pool_mode enriched --energy gfn2_mmff --reward_tau_kcal 1.0 --advantage_std_floor 0.1 --steps 130000" sbatch rl.sh
+```
+
+The same `rl.sh` command again continues the run from its `last_checkpoint.pt`. These job scripts and `../lumi/` were
+written for the LUMI supercomputer (AMD GPUs, Singularity container). On another system:
 1. Replace `[insert your project id]` in the `#SBATCH --account` lines and in `../lumi/env.sh`.
 2. Point `HIDRA_SIF` (container) and `HIDRA_VENV` in `../lumi/env.sh` to your own.
 3. Adapt the partition names and GPU counts to your system.
@@ -234,3 +251,6 @@ python inference.py --checkpoint results/toy/last_checkpoint.pt --strings "CCO" 
 | `preprocess.sh`, `train.sh`, `rl.sh` | SLURM job scripts |
 | `ic/` | 2 000-molecule preprocessed toy sample |
 | `REFERENCE.md`, `DESIGN.md`, `DESIGN_finetuning.md` | every option, design rationale and data layout, conformer fine-tuning |
+
+Comments and docs sometimes cite labels such as "E25", "study X" or "round 24": entries of the project's research log,
+which is not part of this repository.

@@ -1,4 +1,4 @@
-"""Reinforcement fine-tuning of a trained decoder on its own samples (GRPO-style; user 2026-11-10, ideas in EXPERIMENTS).
+"""Reinforcement fine-tuning of a trained decoder on its own samples (GRPO-style).
 
 The supervised model learns each dihedral given the DFT prefix; this stage trains it on the conformers it generates
 itself, rewarding the ones that are valid molecules first and low in energy second. One step:
@@ -6,7 +6,7 @@ itself, rewarding the ones that are valid molecules first and low in energy seco
   1. molecules: `molecules_per_step` molecules from a pool of the training split, stratified over chemistry groups
      (`build_pool`: every POOL_TAGS group represented); `priority_fraction` of them drawn in proportion to their learned
      priority (`PriorityPool`), the rest in proportion to GROUP_WEIGHTS (3x macrocycles and >= 3 H-bond donors, 2x one
-     aromatic ring and halogens: the groups whose DFT minima hidra1.0 misses most in study B); or (`--pool_mode
+     aromatic ring and halogens: the groups whose DFT minima hidra1.0 misses most in the DFT benchmark); or (`--pool_mode
      enriched`, `build_enriched_pool`) every training molecule of those groups, also from `--pool_files` (conformer
      data sets, `write_pool_file`), plus a background, drawn at ENRICHED_SHARES;
   2. rollouts: `samples` conformers per molecule from the current model, without gradients (KV cache, phi sampled at
@@ -18,11 +18,11 @@ itself, rewarding the ones that are valid molecules first and low in energy seco
      single point (tblite) of the raw sample, "gfn2_mmff" = GFN2-xTB single point at the sample's MMFF minimum (plain
      single points for the whole molecule if MMFF fails for any of its valid samples);
   4. reward (`group_rewards`), lexicographic: invalid -> -(largest + mean severity) / 2 in [-1, 0) (`reward_tier_gap` > 0,
-     Study ST: ranked by the first REWARD_TIERS tier failed, structure < overlap < ring closure); valid, by default ->
+     ranked by the first REWARD_TIERS tier failed, structure < overlap < ring closure); valid, by default ->
      1 + 0.5 x (1 - energy rank / (n_valid - 1)) in [1, 1.5], with `reward_tau_kcal` > 0 -> 1 + 0.5 x exp(-(E - E_min) /
      tau) (energies within a few tau get nearly equal rewards; `reward_reference best_found`: E_min also covers the lowest
      energy of the same kind found for the molecule on earlier visits, so a group that misses a known lower basin gets
-     little energy reward); with `focus_rmsd_weight` > 0 (Study RF4), valid samples of focus molecules add
+     little energy reward); with `focus_rmsd_weight` > 0, valid samples of focus molecules add
      weight x exp(-RMSD to the focus row's geometry / focus_rmsd_scale) (`reference_bonus`, symmetric heavy-atom RMSD;
      valid samples stay >= 1 > every invalid one; weight 0.5 = the energy reward's range); advantage = (reward - group mean) / max(group std + eps,
      `advantage_std_floor`), so a molecule whose samples all score alike gives no gradient;
@@ -36,9 +36,9 @@ A job ends at its time budget (`max_hours`) or `max_steps` and saves last_checkp
 it with the same random draws: rollouts, pool and anchor draws, randomized SMILES and prefix noise come from generators
 stored in the checkpoint); warmup, then cosine
 decay of the learning rate over `steps`; at every evaluation on fixed held-out molecules the best state by
-`eval_objective` is saved as best_model.pt (no stop rules: PENDING 17b, user 2026-11-12).
+`eval_objective` is saved as best_model.pt (no stop rules).
 
-Condition tokens (2026-11-22, round 32): a conditioned model (ModelConfig.condition_media / condition_sources; or an
+Condition tokens: a conditioned model (ModelConfig.condition_media / condition_sources; or an
 unconditioned one given the names of `condition_like`, conditioning zero-initialised so step 0 is the initial model) gets
 every molecule's own source and default medium (dataset.condition_id_maps) in rollouts, the KL reference and the anchor.
 `--focus_files` (e.g. the DFT relabels, own source token) append preprocessed rows that are favoured: `focus_share` of
@@ -51,11 +51,11 @@ Priority of a molecule = moving average of its reward std (`PriorityPool.update`
 ones with graded severities rank high. With the default rank reward every molecule with two or more distinct valid
 energies keeps a reward std of ~0.154 (16 samples), so priority separates molecules with failing samples from the rest;
 with `reward_tau_kcal`, molecules whose valid samples share one energy basin (the model has learned them) drop.
-Round 30 (EXPERIMENTS E36): the raw single point mostly ranks strain within one basin (Spearman vs the GFN2-relaxed
+The raw single point mostly ranks strain within one basin (Spearman vs the GFN2-relaxed
 energy 0.38-0.44; MMFF minimum + single point 0.74-0.82), hence "gfn2_mmff" and `reward_tau_kcal`.
 
-Energies come from the GFN2-xTB of tblite, which only study B's venv has (benchmark_dft/setup.sh): `rl.sh` runs there.
-The decoder never imports benchmark_dft, so the single point is called here directly (`gfn2_energy`).
+Energies come from the GFN2-xTB of tblite (`pip install tblite`; `lumi/setup.sh` installs it), called here directly
+(`gfn2_energy`); tblite is imported only when the first energy is computed.
 
 Subcommands:
     calibrate   GeometryLimits from DFT reference geometries of the training split (JSON)
@@ -216,9 +216,9 @@ def gfn2_energy(atomic_numbers: Sequence[int], xyz: np.ndarray, charge: int, mul
     """GFN2-xTB single-point energy (Hartree) through tblite; inf if the SCF fails or tblite is missing a parameter.
 
     Raises:
-        ImportError: tblite is not installed (run from study B's venv, rl.sh).
+        ImportError: tblite is not installed (`pip install tblite`).
     """
-    from tblite.interface import Calculator  # noqa: PLC0415 - only in study B's venv
+    from tblite.interface import Calculator  # noqa: PLC0415 - optional dependency (RL only)
 
     calculator = Calculator("GFN2-xTB", np.asarray(atomic_numbers, dtype=np.int64),
                             np.asarray(xyz, dtype=np.float64) / BOHR_ANGSTROM, charge=float(charge), uhf=multiplicity - 1)
