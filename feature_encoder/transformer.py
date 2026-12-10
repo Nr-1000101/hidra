@@ -38,12 +38,12 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, random_split
 
 # Import all components from the package
-from tokenizers import LabelEncoder, SelfiesTokenizer, SmilesTokenizer, default_vocab_file, find_data_file, tokenizer_for, vocab_file_for_size
+from tokenizers import LabelEncoder, SelfiesTokenizer, SmilesTokenizer, default_vocab_file, find_data_file, tokenizer_for, vocab_for_size
 from dataset import H5SequenceDataset, collate_fn
 from model import HierarchicalTransformer
 from metrics import FocalLoss, compute_class_weights
 from early_stopping import EarlyStoppingMonitor
-from training import train_one_epoch, evaluate, calibrate_task_loss_weights
+from training import train_one_epoch, evaluate, calibrate_task_loss_weights, feedback_normalization_stats
 
 # Reproducibility: seed is set in main() via --seed argument
 
@@ -113,9 +113,8 @@ def main():
     parser.add_argument(
         "--vocab_file",
         default=None,
-        help="Vocabulary JSON (default: mol3d_data/smiles_vocab_fe.json for SMILES, which covers '#', '/', '\\', 'I' "
-             "and ring closures 9 and %%10-%%99; mol3d_data/selfies_vocab_v2.json for SELFIES). "
-             "mol3d_data/<mode>_vocab.json is v1, the vocabulary of the released weights, which lacks them.")
+        help="Vocabulary JSON (default: mol3d_data/smiles_vocab.json for SMILES, mol3d_data/selfies_vocab_v2.json "
+             "for SELFIES)")
     parser.add_argument("--device", default=None, help="Device (cuda/cpu)")
     parser.add_argument(
         "--properties",
@@ -139,7 +138,24 @@ def main():
     parser.add_argument(
         "--enable_cross_attention",
         action="store_true",
-        help="Enable cross-attention feedback from prediction embeddings (default: False)"
+        help="Enable cross-attention feedback: every head emits a token summarising its prediction (soft, "
+             "differentiable), and each later encoder block cross-attends to the tokens of all heads attached at "
+             "earlier blocks. Has no effect unless some heads attach before the last block "
+             "(--property_attach_blocks). Default: off"
+    )
+    parser.add_argument(
+        "--teacher_forcing_start",
+        type=float,
+        default=0.5,
+        help="With --enable_cross_attention: probability, per molecule and head, that the feedback token carries "
+             "the ground truth instead of the prediction in the first epoch (default: 0.5)"
+    )
+    parser.add_argument(
+        "--teacher_forcing_end",
+        type=float,
+        default=0.0,
+        help="Teacher-forcing probability in the last epoch; linear from --teacher_forcing_start (default: 0.0, so "
+             "the last epochs train on the model's own predictions, as at inference)"
     )
     parser.add_argument(
         "--max_molecules",
@@ -308,9 +324,9 @@ def main():
         tokenizer = tokenizer_for(args.mode, resume_vocab)
         vocab_file = "<checkpoint>"
     elif resume_vocab_size is not None and args.vocab_file is None:
-        # older checkpoints store only the size: take the vocabulary file of that size (v1: 166 / 109 tokens)
-        vocab_file = vocab_file_for_size(args.mode, resume_vocab_size)
-        tokenizer = tokenizer_for(args.mode, vocab_file)
+        # older checkpoints store only the size: the vocabulary of that size, or the first tokens of a longer one
+        vocab_file, vocab = vocab_for_size(args.mode, resume_vocab_size)
+        tokenizer = tokenizer_for(args.mode, vocab)
     else:
         vocab_file = find_data_file(args.vocab_file) if args.vocab_file else default_vocab_file(args.mode)
         tokenizer = tokenizer_for(args.mode, vocab_file)
@@ -545,6 +561,12 @@ def main():
         pad_idx=tokenizer.token_to_id["<pad>"]
     )
     model.to(device)
+    if args.enable_cross_attention and not model.feedback_blocks:
+        print("  Warning: --enable_cross_attention has no effect: every head attaches at the last block, so no "
+              "later block can attend to the predictions. Attach heads earlier with --property_attach_blocks.")
+    elif model.feedback_blocks:
+        for b in model.feedback_blocks:
+            print(f"  Feedback into block {b}: {model.feedback_sources(b)}")
 
     # Store loss function configuration in model for later use
     model.loss_fn_type = args.loss_fn
@@ -719,6 +741,27 @@ def main():
         for name in property_names:
             print(f"  {name}: weight={task_loss_weights.get(name, 1.0):.4g}")
 
+    # Normalisation of regression values fed back as tokens (saved in the model's buffers; a resumed run keeps them)
+    if model.feedback_blocks and args.resume_from is None:
+        n_cal = args.loss_weight_calibration_batches * args.batch_size
+        g = torch.Generator().manual_seed(args.seed)
+        pick = torch.randperm(len(train_ds), generator=g)[:n_cal].tolist()
+        fb_loader = DataLoader(torch.utils.data.Subset(train_ds, pick), batch_size=args.batch_size,
+                               shuffle=False, collate_fn=collate_fn, num_workers=4)
+        feedback_stats = feedback_normalization_stats(fb_loader, property_configs, device,
+                                                      max_batches=args.loss_weight_calibration_batches)
+        model.set_feedback_normalization(feedback_stats)
+        for name, (shift, scale) in feedback_stats.items():
+            print(f"  Feedback normalisation {name}: shift={shift:.4g}, scale={scale:.4g}")
+
+    def teacher_forcing_for(epoch: int) -> float:
+        """Linear schedule from --teacher_forcing_start (epoch 1) to --teacher_forcing_end (epoch --epochs)."""
+        if not model.feedback_blocks:
+            return 0.0
+        frac = (epoch - 1) / max(1, args.epochs - 1)
+        p = args.teacher_forcing_start + frac * (args.teacher_forcing_end - args.teacher_forcing_start)
+        return min(1.0, max(0.0, p))
+
     # Create learning rate scheduler
     scheduler = None
     if args.scheduler == "onecycle":
@@ -852,7 +895,8 @@ def main():
             model, train_loader, optimizer, device, property_configs, bf16=True,
             scheduler=scheduler if args.scheduler == "onecycle" else None,
             class_weights=class_weights,
-            task_loss_weights=task_loss_weights
+            task_loss_weights=task_loss_weights,
+            teacher_forcing=teacher_forcing_for(epoch)
         )
 
         # Check training health (NaN/Inf detection)
@@ -1046,6 +1090,8 @@ def main():
                     "loss_fn": args.loss_fn,
                     "task_loss_weights": task_loss_weights,
                     "vocab_file": vocab_file,
+                    "teacher_forcing_start": args.teacher_forcing_start,
+                    "teacher_forcing_end": args.teacher_forcing_end,
                 }
             }
             if scheduler is not None:
@@ -1087,6 +1133,8 @@ def main():
                 "loss_fn": args.loss_fn,
                 "task_loss_weights": task_loss_weights,
                 "vocab_file": vocab_file,
+                "teacher_forcing_start": args.teacher_forcing_start,
+                "teacher_forcing_end": args.teacher_forcing_end,
             }
         }
         if scheduler is not None:

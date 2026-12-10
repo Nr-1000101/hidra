@@ -25,17 +25,17 @@ multi-task learning), with optional cross-attention feedback from earlier predic
 - **Training data:** a curated Molecule3D fork (3.9 M molecules, PubChemQC B3LYP/6-31G\* geometries). Labels come from
   the DFT geometry: PCA dimensionality, symmetry by SOFI, rings from RDKit `GetRingInfo().AtomRings()` in that order.
 - **Class definitions and binning:** `mol3d_data/label_specs.json`.
-- **Tokenizer:** `feature_encoder/tokenizers.py`. New models: `mol3d_data/smiles_vocab_fe.json` (333 tokens: the
-  encoder-decoder's v2 plus ring closures `%10`–`%99`) or `mol3d_data/selfies_vocab_v2.json`, stored in the
-  checkpoint. Released weights: `mol3d_data/smiles_vocab.json` (v1, 166 tokens) or `mol3d_data/selfies_vocab.json`
-  (109 tokens). Each vocabulary only appends to the previous one, so token ids keep their meaning.
+- **Tokenizer:** `feature_encoder/tokenizers.py`. New models: `mol3d_data/smiles_vocab.json` (333 tokens) or
+  `mol3d_data/selfies_vocab_v2.json`, stored in the checkpoint. Released weights: the first 166 tokens of
+  `mol3d_data/smiles_vocab.json`, or `mol3d_data/selfies_vocab.json` (109 tokens). Each vocabulary only appends to the
+  previous one, so token ids keep their meaning.
 - **Weights** on [Google Drive](https://drive.google.com/drive/folders/1_sJkcARRjbuQdkclC0zKPkyn-_S9gcQW), two models with
   the same architecture (d_model 512, 8 encoder blocks, all seven heads on the last block, 33 M parameters; batch 256,
   OneCycle schedule, base learning rate 1e-4):
 
   | file | input | vocabulary | trained epochs |
   |---|---|---|---|
-  | `all7props_smiles_8blocks.pt` | kekulized isomeric SMILES | `smiles_vocab.json` (166) | 99 |
+  | `all7props_smiles_8blocks.pt` | kekulized isomeric SMILES | first 166 tokens of `smiles_vocab.json` | 99 |
   | `all7props_selfies_8blocks.pt` | SELFIES without stereochemistry | `selfies_vocab.json` (109) | 100 |
 
   Each file (338 MB) also holds the optimizer state, so training can be resumed from it.
@@ -57,9 +57,10 @@ Full package lists: `../environment/`. Pinned set: `requirements-tested.txt`. Th
 - **Module name `tokenizers`:** `feature_encoder/tokenizers.py` has the same name as the Hugging Face `tokenizers`
   package. Scripts in this repository find the local file first. If you import the encoder from other code where
   Hugging Face `tokenizers` is installed, put `feature_encoder/` first on `sys.path`.
-- **Vocabulary:** the released weights need the v1 vocabularies; `predict_properties.py` and `inference.py` pick the
-  vocabulary from the checkpoint (stored since 2026-12) or, for older checkpoints, the `mol3d_data/` file of the
-  checkpoint's vocabulary size. New training uses `smiles_vocab_fe.json` / `selfies_vocab_v2.json` by default.
+- **Vocabulary:** `predict_properties.py` and `inference.py` take the vocabulary from the checkpoint (stored since
+  2026-12). For older checkpoints, such as the released weights, they take the `mol3d_data/` file with the checkpoint's
+  vocabulary size, or else the first that many tokens of a longer one. New training uses `smiles_vocab.json` /
+  `selfies_vocab_v2.json` by default.
 - **Devices:** CPU, CUDA and ROCm all work (`--device cuda`). Training runs in fp32 on one device.
 
 ## Install
@@ -169,13 +170,15 @@ This example uses the script's defaults. The settings of a trained checkpoint ar
 **Reproducing the released models.** They used 8 encoder blocks, d_model 512, batch 256, base learning
 rate 1e-4 with the OneCycle schedule (10 % warm-up; scaled by the script to 1e-4 · 256/64 / √8 ≈ 1.4e-4), 99 (SMILES) / 100 (SELFIES) epochs, and all seven heads on the last
 block without cross-attention. Options not recorded in the checkpoint (loss function, early stopping) are assumed to
-be the defaults. `--vocab_file mol3d_data/smiles_vocab.json` reproduces their v1 vocabulary; the task loss weights of
-those runs are not recorded, so `--task_loss_weights uniform` reproduces the script's behaviour at the time.
+be the defaults. Their SMILES vocabulary was the first 166 tokens of `smiles_vocab.json`; `--vocab_file` takes a whole
+file, so a new run gives `#`, `/`, `\`, `I` and ring closures above 8 their own tokens instead of `<unk>`. The task
+loss weights of those runs are not recorded, so `--task_loss_weights uniform` reproduces the script's behaviour at
+the time.
 
 ```bash
 python feature_encoder/transformer.py --mol_files ... --feat_files ... --mode smiles \
     --d_model 512 --n_encoder_blocks 8 --batch_size 256 --lr 1e-4 --scheduler onecycle --warmup_pct 0.1 --epochs 100 \
-    --vocab_file mol3d_data/smiles_vocab.json --task_loss_weights uniform \
+    --task_loss_weights uniform \
     --save_dir runs/fe_smiles
 ```
 
@@ -202,7 +205,17 @@ Then pass `--mol_files mol3d_data/fe_input/mol3d_mil{1,2,3,4}.h5`. The label fil
 
 - Properties: `--properties` (default: all seven).
 - Where heads attach: `--attach_at_block`, or per property `--property_attach_blocks dimension:0 ring_count:1 …`.
-- Hierarchical feedback: `--enable_cross_attention`.
+- Hierarchical feedback: `--enable_cross_attention`, with some heads attached before the last block
+  (`--property_attach_blocks`); otherwise it has no effect, and the script says so. Each head then emits one token
+  summarising its prediction (the probability-weighted class embedding, or an embedding of the normalised value;
+  angles as sin/cos), so the losses of later heads train the earlier ones too. Before each later block, the
+  sequence cross-attends to the tokens of all heads attached at earlier blocks. The cross-attention is pre-norm,
+  has a null key, and its residual is gated by tanh(gate) with gate = 0 at the start, so the model begins as the
+  plain encoder. During training the token carries the ground truth instead of the prediction with probability
+  `--teacher_forcing_start` (0.5) in the first epoch, falling linearly to `--teacher_forcing_end` (0.0) in the last.
+  Evaluation and inference always feed back the model's own predictions. Checkpoints trained with the earlier
+  feedback (before 2026-12, argmax embeddings) are refused when loaded. Checkpoints without feedback, including the
+  released ones, load as before.
 - Imbalanced classes: `--loss_fn focal --focal_gamma 2 --focal_alpha auto`.
 - Task loss weights (`--task_loss_weights`): `auto` (default) calibrates them so every task has the same loss
   magnitude. Before training, each task's reference loss is the loss of a predictor that knows only the
@@ -212,7 +225,7 @@ Then pass `--mol_files mol3d_data/fe_input/mol3d_mil{1,2,3,4}.h5`. The label fil
   of ~1 outweighs a planar-fit MSE of ~1e-4 Å² by four orders of magnitude. `uniform` sets all weights to 1;
   `'dimension:2.0 chirality:1.5'` sets them by hand. The weights are printed and stored in the checkpoint, and a
   resumed run reuses them.
-- Vocabulary: `--vocab_file` (default `mol3d_data/smiles_vocab_fe.json` / `mol3d_data/selfies_vocab_v2.json`).
+- Vocabulary: `--vocab_file` (default `mol3d_data/smiles_vocab.json` / `mol3d_data/selfies_vocab_v2.json`).
 - Resume: `--resume_from runs/fe_full/last_checkpoint.pt [--additional_epochs N]`.
 - Outputs: `best_model.pt` (best combined validation score), `last_checkpoint.pt`, `training_history.csv`,
   `val_metrics.json`, `test_metrics.json`, confusion matrices (`*.pkl`).
@@ -230,7 +243,8 @@ python feature_encoder/predict_properties.py --model toy_fe/best_model.pt --smil
 
 `torch.load(path, map_location="cpu", weights_only=False)` returns a dict with:
 - `model_state_dict`;
-- `property_configs` (name, task, number of classes, attachment block, cross-attention);
+- `property_configs` (name, task, number of classes, attachment block, cross-attention; the feedback
+  normalisation of regression heads is in the state dict, the teacher-forcing schedule in `training_args`);
 - `vocab_size`, `max_len`, `d_model`, `n_encoder_blocks`;
 - `mode` and `vocab` (the token list), since 2026-12; older checkpoints have neither;
 - `label_encoder`, a pickled `tokenizers.LabelEncoder` mapping class index to label per property, so
@@ -242,7 +256,8 @@ python feature_encoder/predict_properties.py --model toy_fe/best_model.pt --smil
 ## Tests
 
 ```bash
-python feature_encoder/tests.py        # 126 tests; the data tests skip without mol3d_data/mol3d_mil1.h5
+python feature_encoder/tests.py        # 146 tests; 3 dataset tests skip without mol3d_data/mol3d_mil1.h5 +
+                                       # mol3d_feat_mil1.h5 (and mil2) from Google Drive; run from the repository root
 ```
 
 ## Citation

@@ -176,6 +176,44 @@ def calibrate_task_loss_weights(
             weights[name] = 1.0 / reference
     return weights, references
 
+@torch.no_grad()
+def feedback_normalization_stats(
+    dataloader: DataLoader,
+    property_configs: List[Dict],
+    device: torch.device,
+    max_batches: int = 200,
+) -> Dict[str, Tuple[float, float]]:
+    """(shift, scale) = (mean, std) of the valid training targets of each regression head with feedback.
+
+    Regression values are normalised with these before they are embedded as feedback tokens; without it a
+    planar-fit error of ~0.01 Å would barely move its embedding. Angles (ring_plane_angles, or "circular": True)
+    are embedded as sin/cos and need none. Properties with fewer than two valid targets get (0, 1).
+    """
+    wanted = [cfg for cfg in property_configs
+              if cfg.get("use_cross_attention", False) and cfg["task"] in ("regression", "sequence_regression")
+              and not cfg.get("circular", cfg["name"] == "ring_plane_angles")]
+    if not wanted:
+        return {}
+    values = {cfg["name"]: [] for cfg in wanted}
+    for k, (_, _, targets) in enumerate(dataloader):
+        if k >= max_batches:
+            break
+        for cfg in wanted:
+            name = cfg["name"]
+            t = targets[name].float()
+            if cfg["task"] == "sequence_regression":
+                t = t[targets[name + "_mask"] > 0]
+            values[name].append(t.flatten())
+    stats = {}
+    for name, chunks in values.items():
+        v = torch.cat(chunks).double() if chunks else torch.empty(0, dtype=torch.float64)
+        if v.numel() < 2 or not torch.isfinite(v).all() or float(v.std()) <= 0.0:
+            stats[name] = (0.0, 1.0)
+        else:
+            stats[name] = (float(v.mean()), float(v.std()))
+    return stats
+
+
 # --- Training & Evaluation ---
 def train_one_epoch(
     model: nn.Module,
@@ -186,7 +224,8 @@ def train_one_epoch(
     bf16: bool = True,
     scheduler = None,
     class_weights: Dict[str, torch.Tensor] = None,
-    task_loss_weights: Dict[str, float] = None
+    task_loss_weights: Dict[str, float] = None,
+    teacher_forcing: float = 0.0
 ) -> Tuple[float, Dict[str, float], bool]:
     """Train for one epoch with per-property loss tracking and health checks.
 
@@ -200,6 +239,8 @@ def train_one_epoch(
         scheduler: Optional learning rate scheduler (OneCycleLR steps per batch)
         class_weights: Optional dict of class weights for imbalanced classification {prop_name: weights_tensor}
         task_loss_weights: Optional dict of per-task loss weights for multi-task balancing {prop_name: weight}
+        teacher_forcing: Probability that a feedback token carries the ground truth instead of the prediction
+            (scheduled sampling; only matters for heads with use_cross_attention)
 
     Returns:
         epoch_loss: Average total training loss
@@ -230,7 +271,7 @@ def train_one_epoch(
         )
 
         with autocast_ctx:
-            batch_outputs = model(batch_inputs, batch_masks)
+            batch_outputs = model(batch_inputs, batch_masks, targets=batch_targets, teacher_forcing=teacher_forcing)
             batch_loss = 0.0
 
             # Accumulate loss for each property

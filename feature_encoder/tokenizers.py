@@ -18,12 +18,13 @@ import selfies as sf
 RESERVED_TOKENS = ["<pad>", "<unk>", "<bos>", "<eos>"]
 
 # Vocabularies, by mode. The first entry is the default for training new models.
-#   smiles_vocab_fe.json   v2 + ring closures %10..%99 (feature encoder; adds '#', '/', '\', 'I', '9', charges, ...)
-#   smiles_vocab_v2.json   v1 + every token of the mol3d / external strings (encoder-decoder, 243 tokens)
-#   smiles_vocab.json      v1, 166 tokens: no '#', '/', '\', 'I' or ring closure above 8. Released 8-block weights.
-# Every later vocabulary only appends to the earlier one, so the ids of a v1 checkpoint keep their meaning.
+#   smiles_vocab.json      333 tokens: smiles_vocab_v2.json + ring closures %10..%99
+#   smiles_vocab_v2.json   243 tokens: every token of the mol3d / external strings (encoder-decoder)
+#   selfies_vocab_v2.json  SELFIES default;  selfies_vocab.json: 109 tokens, released 8-block SELFIES weights
+# Every vocabulary only appends to the earlier one, so a checkpoint with N tokens can use the first N tokens of any
+# longer vocabulary (the released 8-block SMILES weights: the first 166 tokens of smiles_vocab.json).
 VOCAB_FILES = {
-    "smiles": ["smiles_vocab_fe.json", "smiles_vocab_v2.json", "smiles_vocab.json"],
+    "smiles": ["smiles_vocab.json", "smiles_vocab_v2.json"],
     "selfies": ["selfies_vocab_v2.json", "selfies_vocab.json"],
 }
 DATA_DIRS = ("mol3d_data", os.path.join("..", "mol3d_data"),
@@ -46,17 +47,35 @@ def default_vocab_file(mode: str) -> str:
     return find_data_file(VOCAB_FILES[mode][0])
 
 
-def vocab_file_for_size(mode: str, vocab_size: int) -> str:
-    """The vocabulary file of `mode` with `vocab_size` tokens (for checkpoints that do not store their vocabulary)."""
+def vocab_for_size(mode: str, vocab_size: int) -> Tuple[str, Union[str, dict]]:
+    """Vocabulary of `mode` with `vocab_size` tokens, for checkpoints that do not store their vocabulary.
+
+    Returns (description, vocab): the path of the file with exactly `vocab_size` tokens, or else the first
+    `vocab_size` tokens of the shortest longer file as a vocabulary dict. Vocabularies only append, so token ids
+    keep their meaning.
+    """
+    found = []
     for name in VOCAB_FILES[mode]:
         try:
             path = find_data_file(name)
         except FileNotFoundError:
             continue
         with open(path) as f:
-            if len(json.load(f)["tokens"]) == vocab_size:
-                return path
-    raise FileNotFoundError(f"no {mode} vocabulary with {vocab_size} tokens in mol3d_data/ ({VOCAB_FILES[mode]})")
+            tokens = json.load(f)["tokens"]
+        if len(tokens) == vocab_size:
+            return path, path
+        if len(tokens) > vocab_size:
+            found.append((len(tokens), path, tokens))
+    if found:
+        _, path, tokens = min(found, key=lambda item: item[0])
+        return f"first {vocab_size} tokens of {path}", vocab_from_tokens(tokens[:vocab_size])
+    raise FileNotFoundError(f"no {mode} vocabulary with at least {vocab_size} tokens in mol3d_data/ "
+                            f"({VOCAB_FILES[mode]})")
+
+
+def vocab_file_for_size(mode: str, vocab_size: int) -> Union[str, dict]:
+    """Vocabulary of `mode` with `vocab_size` tokens: a file path, or a vocabulary dict (see `vocab_for_size`)."""
+    return vocab_for_size(mode, vocab_size)[1]
 
 
 # --- Vocab Loader ---

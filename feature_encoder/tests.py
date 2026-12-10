@@ -233,7 +233,8 @@ class TestPropertyHead(unittest.TestCase):
 
         self.assertEqual(logits.shape, (batch_size, 5))
         self.assertIsNotNone(pred_emb)
-        self.assertEqual(pred_emb.shape, (batch_size, seq_len, 128))
+        # one feedback token per molecule (not copied to every position)
+        self.assertEqual(pred_emb.shape, (batch_size, 1, 128))
 
     def test_forward_regression(self):
         """Test forward pass for regression."""
@@ -305,6 +306,8 @@ class TestCrossAttention(unittest.TestCase):
         from model_components import CrossAttention
 
         cross_attn = CrossAttention(d_model=128, nhead=8, dropout=0.1)
+        with torch.no_grad():
+            cross_attn.gate.fill_(1.0)  # the gate starts closed (identity); open it to test the attention path
 
         batch_size, seq_len = 4, 32
         x = torch.randn(batch_size, seq_len, 128, requires_grad=True)
@@ -564,17 +567,20 @@ class TestHierarchicalTransformer(unittest.TestCase):
 
         total_loss.backward()
 
-        # Verify cross-attention module has gradients
-        cross_attn_module = model.cross_attn_modules[1]
-        self.assertIsNotNone(cross_attn_module, "Cross-attention module should exist at block 1")
+        # Verify the feedback module at block 1 exists and its (initially closed) gate receives gradient
+        self.assertIn("1", model.feedback_attn, "Feedback cross-attention should exist at block 1")
+        cross_attn_module = model.feedback_attn["1"]
+        self.assertIsNotNone(cross_attn_module.gate.grad)
+        self.assertGreater(cross_attn_module.gate.grad.abs().item(), 0.0,
+                           "The gate of the feedback module should receive gradient")
 
-        has_ca_grad = False
-        for param in cross_attn_module.parameters():
-            if param.grad is not None and param.grad.abs().sum() > 0:
-                has_ca_grad = True
-                break
-
-        self.assertTrue(has_ca_grad, "Cross-attention module should have gradients")
+        # With the gate open, the attention weights get gradient too
+        model.zero_grad()
+        with torch.no_grad():
+            cross_attn_module.gate.fill_(1.0)
+        outputs = model(input_ids, attention_mask)
+        (criterion(outputs["prop1"], target1) + criterion(outputs["prop2"], target2)).backward()
+        self.assertGreater(cross_attn_module.attn.in_proj_weight.grad.abs().sum().item(), 0.0)
 
     def test_invalid_attachment_block(self):
         """Test that invalid attachment block raises error."""
@@ -3064,7 +3070,7 @@ class TestSequenceRegressionHead(unittest.TestCase):
         # Check output shapes
         self.assertEqual(predictions.shape, (batch_size, 105))
         self.assertIsNotNone(pred_emb)
-        self.assertEqual(pred_emb.shape, (batch_size, seq_len, 128))
+        self.assertEqual(pred_emb.shape, (batch_size, 1, 128))
 
     def test_output_range(self):
         """Test that outputs are continuous (not restricted to specific range)."""
@@ -3378,46 +3384,55 @@ class TestVariableLengthIntegration(unittest.TestCase):
 
 
 class TestSmilesGrammarAndVocabularies(unittest.TestCase):
-    """SMILES tokens that were <unk> in v1 training ('#', '/', '\\', 'I', ring closures > 8) are covered now."""
+    """SMILES tokenization with mol3d_data/smiles_vocab.json, and vocabularies for checkpoints that store only a size."""
 
     def setUp(self):
         from tokenizers import find_data_file
         try:
-            self.v1 = SmilesTokenizer(find_data_file("smiles_vocab.json"))
-            self.fe = SmilesTokenizer(find_data_file("smiles_vocab_fe.json"))
+            self.path = find_data_file("smiles_vocab.json")
         except FileNotFoundError:
-            self.skipTest("mol3d_data vocabularies not found")
+            self.skipTest("mol3d_data/smiles_vocab.json not found")
+        self.tok = SmilesTokenizer(self.path)
 
     def test_tokens_join_back_to_input(self):
         for s in ["C#CC/C=C/C\\Cl", "IC1=CC=CC=C1", "C%10CC%10", "CSc1ccccc1", "[C@@H](N)(O)Br", "C.C", "C Q"]:
-            self.assertEqual("".join(self.fe.tokenize(s)), s)
+            self.assertEqual("".join(self.tok.tokenize(s)), s)
 
     def test_two_letter_elements_only_cl_br(self):
         # aromatic "Sc" must not become scandium
-        self.assertEqual(self.fe.tokenize("CSc1"), ["C", "S", "c", "1"])
-        self.assertEqual(self.fe.tokenize("CClBr"), ["C", "Cl", "Br"])
+        self.assertEqual(self.tok.tokenize("CSc1"), ["C", "S", "c", "1"])
+        self.assertEqual(self.tok.tokenize("CClBr"), ["C", "Cl", "Br"])
 
-    def test_new_vocabulary_covers_v1_gaps(self):
+    def test_vocabulary_covers_bonds_iodine_and_ring_closures(self):
         s = "C#CC1=CC=C(I)C=C1/C=C/C\\C1CC2CC3CC4CC5CC6CC7CC8CC9CC%10CC%10C9C8C7C6C5C4C3C2C1"
-        self.assertEqual(self.fe.unknown_tokens(s), [])
-        self.assertTrue({"#", "/", "\\", "I", "9", "%10"} <= set(self.v1.unknown_tokens(s)))
+        self.assertEqual(self.tok.unknown_tokens(s), [])
 
     def test_unknown_characters_are_counted_not_dropped(self):
-        ids = self.fe.encode("C~Q", add_special=False)
+        ids = self.tok.encode("C~Q", add_special=False)
         self.assertEqual(len(ids), 3)
-        self.assertEqual(ids[2], self.fe.unk_id)
-
-    def test_new_vocabulary_extends_v1_ids(self):
-        self.assertEqual(self.fe.tokens[:self.v1.vocab_size], self.v1.tokens)
+        self.assertEqual(ids[2], self.tok.unk_id)
 
     def test_vocab_round_trip_through_checkpoint_dict(self):
         from tokenizers import tokenizer_for
-        tok = tokenizer_for("smiles", self.fe.vocab_dict())
-        self.assertEqual(tok.encode("C#N"), self.fe.encode("C#N"))
+        tok = tokenizer_for("smiles", self.tok.vocab_dict())
+        self.assertEqual(tok.encode("C#N"), self.tok.encode("C#N"))
 
-    def test_vocab_file_for_size(self):
+    def test_vocab_file_for_size_exact(self):
         from tokenizers import vocab_file_for_size
-        self.assertTrue(vocab_file_for_size("smiles", 166).endswith("smiles_vocab.json"))
+        self.assertTrue(vocab_file_for_size("smiles", self.tok.vocab_size).endswith("smiles_vocab.json"))
+
+    def test_vocab_for_size_takes_prefix_of_longer_vocabulary(self):
+        """Released SMILES weights: 166 tokens, no stored vocabulary -> the first 166 tokens, same ids."""
+        from tokenizers import tokenizer_for, vocab_for_size, vocab_file_for_size
+        description, vocab = vocab_for_size("smiles", 166)
+        self.assertIn("first 166 tokens of", description)
+        released = tokenizer_for("smiles", vocab)
+        self.assertEqual(released.vocab_size, 166)
+        self.assertEqual(released.tokens, self.tok.tokens[:166])
+        self.assertEqual(released.encode("OC1=CC=CC=C1"), self.tok.encode("OC1=CC=CC=C1"))
+        self.assertEqual(vocab_file_for_size("smiles", 166)["tokens"], self.tok.tokens[:166])
+        with self.assertRaises(FileNotFoundError):
+            vocab_for_size("smiles", 10 ** 6)
 
 
 class TestTaskLossWeightCalibration(unittest.TestCase):
@@ -3456,6 +3471,288 @@ class TestTaskLossWeightCalibration(unittest.TestCase):
                                                  torch.device("cpu"))
         self.assertEqual(weights["planar"], 1.0)
 
+
+
+class TestPredictionFeedback(unittest.TestCase):
+    """Cross-attention feedback from earlier prediction heads to later encoder blocks.
+
+    Checks the properties the feedback was rebuilt for (2026-12): one token per earlier head, accumulated; attention
+    that depends on the query; gradients from later losses into earlier heads (no argmax); teacher forcing in
+    training only; identity at initialisation; and loading of checkpoints made before the change.
+    """
+
+    D = 32
+
+    def setUp(self):
+        torch.manual_seed(0)
+        self.vocab_size, self.max_len, self.batch = 40, 24, 6
+        self.input_ids = torch.randint(1, self.vocab_size, (self.batch, 16))
+        self.attention_mask = torch.ones(self.batch, 16)
+        self.attention_mask[0, 10:] = 0
+
+    def _model(self, configs, n_blocks=3, dropout=0.0):
+        return HierarchicalTransformer(
+            vocab_size=self.vocab_size, property_configs=configs, n_encoder_blocks=n_blocks,
+            max_len=self.max_len, d_model=self.D, nhead=4, dim_feedforward=64, dropout=dropout)
+
+    def _hierarchical_configs(self, feedback=True):
+        return [
+            {"name": "dimension", "task": "classification", "num_classes": 5, "attach_at_block": 0,
+             "use_cross_attention": feedback},
+            {"name": "planar_fit_error", "task": "sequence_regression", "max_seq_len": 15, "attach_at_block": 0,
+             "use_cross_attention": feedback},
+            {"name": "ring_count", "task": "classification", "num_classes": 7, "attach_at_block": 1,
+             "use_cross_attention": feedback},
+            {"name": "ring_plane_angles", "task": "sequence_regression", "max_seq_len": 105, "attach_at_block": 2,
+             "use_cross_attention": feedback},
+            {"name": "chirality", "task": "classification", "num_classes": 2, "attach_at_block": 2,
+             "use_cross_attention": False},
+        ]
+
+    def _targets(self):
+        n_rings = torch.tensor([0, 1, 2, 3, 1, 2])
+        planar_mask = (torch.arange(3).unsqueeze(0) < n_rings.unsqueeze(1)).float()
+        n_pairs = n_rings * (n_rings - 1) // 2
+        angle_mask = (torch.arange(3).unsqueeze(0) < n_pairs.unsqueeze(1)).float()
+        return {
+            "dimension": torch.randint(0, 5, (self.batch,)),
+            "ring_count": n_rings.clone(),
+            "chirality": torch.randint(0, 2, (self.batch,)),
+            "planar_fit_error": torch.rand(self.batch, 3) * 0.02 * planar_mask,
+            "planar_fit_error_mask": planar_mask,
+            "ring_plane_angles": torch.rand(self.batch, 3) * 90 * angle_mask,
+            "ring_plane_angles_mask": angle_mask,
+        }
+
+    @staticmethod
+    def _open_gates(model, value=1.0):
+        with torch.no_grad():
+            for module in model.feedback_attn.values():
+                module.gate.fill_(value)
+
+    # --- CrossAttention module ---
+    def test_gate_starts_closed_identity(self):
+        attn = CrossAttention(d_model=self.D, nhead=4, dropout=0.0)
+        x, memory = torch.randn(2, 5, self.D), torch.randn(2, 3, self.D)
+        torch.testing.assert_close(attn(x, memory), x)
+
+    def test_attention_depends_on_query_even_with_one_memory_token(self):
+        """The old design copied one vector to every key: every query got the same output. Now it must not."""
+        attn = CrossAttention(d_model=self.D, nhead=4, dropout=0.0).eval()
+        with torch.no_grad():
+            attn.gate.fill_(1.0)
+        x = torch.randn(2, 7, self.D)
+        memory = torch.randn(2, 1, self.D)          # a single earlier head
+        update = attn(x, memory) - x                # (2, 7, D)
+        spread = (update - update.mean(dim=1, keepdim=True)).abs().max().item()
+        self.assertGreater(spread, 1e-4, "cross-attention update is the same for every token: query is ignored")
+
+    def test_attention_weights_differ_between_memory_tokens(self):
+        attn = CrossAttention(d_model=self.D, nhead=4, dropout=0.0).eval()
+        x, memory = torch.randn(2, 7, self.D), torch.randn(2, 3, self.D)
+        _, weights = attn.attn(attn.norm(x), attn.memory_norm(memory), attn.memory_norm(memory))
+        uniform = torch.full_like(weights, 1.0 / weights.size(-1))
+        self.assertFalse(torch.allclose(weights, uniform, atol=1e-3))
+
+    def test_fully_masked_memory_stays_finite(self):
+        attn = CrossAttention(d_model=self.D, nhead=4, dropout=0.0)
+        with torch.no_grad():
+            attn.gate.fill_(1.0)
+        x, memory = torch.randn(2, 5, self.D), torch.randn(2, 3, self.D)
+        out = attn(x, memory, memory_mask=torch.ones(2, 3, dtype=torch.bool))
+        self.assertTrue(torch.isfinite(out).all())
+
+    # --- Model structure ---
+    def test_feedback_modules_only_where_feedback_arrives(self):
+        model = self._model(self._hierarchical_configs())
+        self.assertEqual(model.feedback_blocks, [1, 2])
+        self.assertEqual(model.feedback_sources(1), ["dimension", "planar_fit_error"])
+        self.assertEqual(model.feedback_sources(2), ["dimension", "planar_fit_error", "ring_count"])
+
+        no_feedback = self._model(self._hierarchical_configs(feedback=False))
+        self.assertEqual(len(no_feedback.feedback_attn), 0)
+        self.assertFalse(any("feedback" in k for k in no_feedback.state_dict()))
+
+        last_block_only = self._model([{"name": "p", "task": "classification", "num_classes": 3,
+                                        "attach_at_block": 2, "use_cross_attention": True}])
+        self.assertEqual(len(last_block_only.feedback_attn), 0)
+
+    def test_memory_accumulates_one_token_per_earlier_head(self):
+        model = self._model(self._hierarchical_configs()).eval()
+        seen = {}
+        for b in model.feedback_blocks:
+            model.feedback_attn[str(b)].register_forward_hook(
+                lambda mod, args, out, b=b: seen.__setitem__(b, tuple(args[1].shape)))
+        model(self.input_ids, self.attention_mask)
+        self.assertEqual(seen[1], (self.batch, 2, self.D))   # dimension, planar_fit_error
+        self.assertEqual(seen[2], (self.batch, 3, self.D))   # + ring_count (not overwritten)
+
+    def test_identity_at_initialisation(self):
+        """With closed gates, a feedback model computes exactly what the same model without feedback computes."""
+        with_fb = self._model(self._hierarchical_configs()).eval()
+        without_fb = self._model(self._hierarchical_configs(feedback=False)).eval()
+        result = without_fb.load_state_dict(with_fb.state_dict(), strict=False)
+        self.assertEqual(result.missing_keys, [])
+        self.assertTrue(all("feedback" in k or "pred_embedding" in k for k in result.unexpected_keys))
+        out_a = with_fb(self.input_ids, self.attention_mask)
+        out_b = without_fb(self.input_ids, self.attention_mask)
+        for name in out_a:
+            torch.testing.assert_close(out_a[name], out_b[name])
+
+    def test_feedback_changes_later_predictions_once_gates_open(self):
+        model = self._model(self._hierarchical_configs()).eval()
+        before = model(self.input_ids, self.attention_mask)
+        self._open_gates(model)
+        after = model(self.input_ids, self.attention_mask)
+        torch.testing.assert_close(before["dimension"], after["dimension"])      # block 0: before any feedback
+        self.assertFalse(torch.allclose(before["chirality"], after["chirality"]))
+
+    # --- Gradients ---
+    def test_later_loss_reaches_earlier_heads_through_feedback(self):
+        """The old argmax blocked this path completely for classification heads."""
+        model = self._model(self._hierarchical_configs()).train()
+        self._open_gates(model)
+        model.zero_grad()
+        out = model(self.input_ids, self.attention_mask)
+        out["chirality"].sum().backward()             # loss on the last head only
+        for name in ("dimension", "planar_fit_error", "ring_count"):
+            grad = model.property_heads[name].head.weight.grad
+            self.assertIsNotNone(grad, f"{name}: no gradient from the later loss")
+            self.assertGreater(grad.abs().sum().item(), 0.0, f"{name}: zero gradient from the later loss")
+
+    def test_classification_feedback_is_soft_embedding(self):
+        head = PropertyHead(d_model=self.D, task="classification", num_classes=4, use_cross_attention=True).eval()
+        x = torch.randn(3, 5, self.D)
+        logits, token = head(x)
+        expected = logits.softmax(-1) @ head.pred_embedding.weight + head.feedback_type
+        torch.testing.assert_close(token.squeeze(1), expected)
+
+    # --- Teacher forcing ---
+    def test_teacher_forcing_classification_uses_ground_truth(self):
+        head = PropertyHead(d_model=self.D, task="classification", num_classes=4, use_cross_attention=True).train()
+        x, target = torch.randn(3, 5, self.D), torch.tensor([0, 3, 1])
+        _, token = head(x, target=target, teacher_forcing=1.0)
+        torch.testing.assert_close(token.squeeze(1), head.pred_embedding.weight[target] + head.feedback_type)
+
+        head.eval()                                   # never in evaluation / inference
+        logits, token = head(x, target=target, teacher_forcing=1.0)
+        expected = logits.softmax(-1) @ head.pred_embedding.weight + head.feedback_type
+        torch.testing.assert_close(token.squeeze(1), expected)
+
+    def test_teacher_forcing_regression_uses_normalised_ground_truth(self):
+        head = PropertyHead(d_model=self.D, task="regression", use_cross_attention=True).train()
+        head.feedback_shift.fill_(2.0)
+        head.feedback_scale.fill_(4.0)
+        x, target = torch.randn(3, 5, self.D), torch.tensor([2.0, 6.0, -2.0])
+        _, token = head(x, target=target, teacher_forcing=1.0)
+        expected = head.pred_embedding(((target - 2.0) / 4.0).view(-1, 1)) + head.feedback_type
+        torch.testing.assert_close(token.squeeze(1), expected)
+
+    def test_teacher_forcing_sequence_replaces_only_valid_positions(self):
+        head = SequenceRegressionHead(d_model=self.D, max_seq_len=6, use_cross_attention=True).train()
+        x = torch.randn(2, 5, self.D)
+        target = torch.tensor([[0.5, 0.7, 0.0], [0.1, 0.0, 0.0]])          # padded to 3 in this batch
+        mask = torch.tensor([[1.0, 1.0, 0.0], [1.0, 0.0, 0.0]])
+        torch.manual_seed(1)
+        pred, token = head(x, target=target, target_mask=mask, teacher_forcing=1.0)
+        values = pred.detach().clone()
+        values[0, :2] = target[0, :2]
+        values[1, :1] = target[1, :1]
+        expected = head.pred_embedding(values) + head.feedback_type
+        torch.testing.assert_close(token.squeeze(1), expected)
+
+    def test_circular_feedback_is_periodic(self):
+        head = SequenceRegressionHead(d_model=self.D, max_seq_len=3, use_cross_attention=True, circular=True).train()
+        self.assertEqual(head.pred_embedding.in_features, 6)                 # sin and cos per position
+        x, mask = torch.randn(2, 5, self.D), torch.ones(2, 3)
+        angles = torch.tensor([[10.0, 80.0, 45.0], [0.0, 30.0, 170.0]])
+        _, token_a = head(x, target=angles, target_mask=mask, teacher_forcing=1.0)
+        _, token_b = head(x, target=angles + 360.0, target_mask=mask, teacher_forcing=1.0)
+        torch.testing.assert_close(token_a, token_b, atol=1e-5, rtol=1e-5)
+
+    def test_teacher_forcing_ignored_in_eval_mode(self):
+        model = self._model(self._hierarchical_configs()).eval()
+        self._open_gates(model)
+        plain = model(self.input_ids, self.attention_mask)
+        forced = model(self.input_ids, self.attention_mask, targets=self._targets(), teacher_forcing=1.0)
+        for name in plain:
+            torch.testing.assert_close(plain[name], forced[name])
+
+    def test_teacher_forcing_changes_training_forward(self):
+        model = self._model(self._hierarchical_configs()).train()
+        self._open_gates(model)
+        targets = self._targets()
+        plain = model(self.input_ids, self.attention_mask, targets=targets, teacher_forcing=0.0)
+        forced = model(self.input_ids, self.attention_mask, targets=targets, teacher_forcing=1.0)
+        self.assertFalse(torch.allclose(plain["chirality"], forced["chirality"]))
+
+    # --- Normalisation ---
+    def test_feedback_normalization_stats_and_state_dict(self):
+        from training import feedback_normalization_stats
+        configs = self._hierarchical_configs()
+        loader = [(None, None, self._targets()), (None, None, self._targets())]
+        stats = feedback_normalization_stats(loader, configs, torch.device("cpu"))
+        self.assertEqual(set(stats), {"planar_fit_error"})       # angles are sin/cos; classification needs none
+        valid = torch.cat([b[2]["planar_fit_error"][b[2]["planar_fit_error_mask"] > 0] for b in loader]).double()
+        self.assertAlmostEqual(stats["planar_fit_error"][0], float(valid.mean()), places=6)
+        self.assertAlmostEqual(stats["planar_fit_error"][1], float(valid.std()), places=6)
+
+        model = self._model(configs)
+        model.set_feedback_normalization(stats)
+        reloaded = self._model(configs)
+        reloaded.load_state_dict(model.state_dict())
+        head = reloaded.property_heads["planar_fit_error"]
+        self.assertAlmostEqual(head.feedback_shift.item(), stats["planar_fit_error"][0], places=6)
+        self.assertAlmostEqual(head.feedback_scale.item(), stats["planar_fit_error"][1], places=6)
+        with self.assertRaises(ValueError):
+            model.set_feedback_normalization({"planar_fit_error": (0.0, 0.0)})
+
+    # --- Training ---
+    def test_train_and_evaluate_with_feedback(self):
+        configs = self._hierarchical_configs()
+        model = self._model(configs, dropout=0.1)
+        batches = [(self.input_ids, self.attention_mask, self._targets()) for _ in range(3)]
+
+        class Loader(list):
+            dataset = list(range(3 * 6))
+
+        loader = Loader(batches)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+        gates_before = [m.gate.item() for m in model.feedback_attn.values()]
+        loss, per_property, healthy = train_one_epoch(model, loader, optimizer, torch.device("cpu"), configs,
+                                                      bf16=False, teacher_forcing=0.5)
+        self.assertTrue(healthy)
+        self.assertTrue(np.isfinite(loss))
+        self.assertEqual(set(per_property), {c["name"] for c in configs})
+        gates_after = [m.gate.item() for m in model.feedback_attn.values()]
+        self.assertNotEqual(gates_before, gates_after, "feedback gates were not trained")
+        _, _, metrics = evaluate(model, loader, torch.device("cpu"), configs, bf16=False)
+        self.assertEqual(set(metrics), {c["name"] for c in configs})
+
+    # --- Checkpoints from before the change ---
+    def test_checkpoint_from_old_code_without_feedback_loads(self):
+        """Old models built unused cross_attn_modules for every block; the released weights contain them."""
+        configs = self._hierarchical_configs(feedback=False)
+        model = self._model(configs).eval()
+        old_state = dict(model.state_dict())
+        for block in (1, 2):                       # what the old constructor created, used or not
+            legacy = CrossAttention(self.D, 4, 0.0)
+            for key, value in legacy.state_dict().items():
+                if key.startswith(("attn.", "norm.")):
+                    old_state[f"cross_attn_modules.{block}.{key}"] = value
+        fresh = self._model(configs).eval()
+        fresh.load_state_dict(old_state)          # strict: must not complain about the legacy keys
+        out_a = model(self.input_ids, self.attention_mask)
+        out_b = fresh(self.input_ids, self.attention_mask)
+        for name in out_a:
+            torch.testing.assert_close(out_a[name], out_b[name])
+
+    def test_checkpoint_from_old_feedback_is_refused_with_explanation(self):
+        configs = self._hierarchical_configs(feedback=True)
+        state = dict(self._model(configs).state_dict())
+        state["cross_attn_modules.1.attn.in_proj_weight"] = torch.zeros(3 * self.D, self.D)
+        with self.assertRaisesRegex(RuntimeError, "old cross-attention feedback"):
+            self._model(configs).load_state_dict(state)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
