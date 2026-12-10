@@ -168,12 +168,8 @@ This example uses the script's defaults. The settings of a trained checkpoint ar
 `d_model`, `n_encoder_blocks` and `property_configs`.
 
 **Reproducing the released models.** They used 8 encoder blocks, d_model 512, batch 256, base learning
-rate 1e-4 with the OneCycle schedule (10 % warm-up; scaled by the script to 1e-4 · 256/64 / √8 ≈ 1.4e-4), 99 (SMILES) / 100 (SELFIES) epochs, and all seven heads on the last
-block without cross-attention. Options not recorded in the checkpoint (loss function, early stopping) are assumed to
-be the defaults. Their SMILES vocabulary was the first 166 tokens of `smiles_vocab.json`; `--vocab_file` takes a whole
-file, so a new run gives `#`, `/`, `\`, `I` and ring closures above 8 their own tokens instead of `<unk>`. The task
-loss weights of those runs are not recorded, so `--task_loss_weights uniform` reproduces the script's behaviour at
-the time.
+rate 1e-4 with the OneCycle schedule (10 % warm-up; scaled by the script to 1e-4 · 256/64 / √8 ≈ 1.4e-4), 99 (SMILES) / 100 (SELFIES) epochs, and all seven heads on the last block without cross-attention. Options not recorded in the checkpoint (loss function, early stopping) are assumed to
+be the defaults.
 
 ```bash
 python feature_encoder/transformer.py --mol_files ... --feat_files ... --mode smiles \
@@ -181,27 +177,6 @@ python feature_encoder/transformer.py --mol_files ... --feat_files ... --mode sm
     --task_loss_weights uniform \
     --save_dir runs/fe_smiles
 ```
-
-The released models were trained before the October 2026 string corrections of the data (inferred: they use the v1
-vocabularies, and the feature-encoder code predates the corrections; the checkpoints do not record their input files).
-They saw the strings now stored as `smiles_original` (SMILES model) and `selfies_nostereo_original` (SELFIES model,
-without stereochemistry). `transformer.py` reads the `smiles` / `selfies` columns, which now hold the corrected
-strings; the `selfies` column also carries stereochemistry, which the v1 SELFIES vocabulary does not have (about half
-of the molecules would get `<unk>` tokens). To train on the strings the released models saw, put them under the column
-names the script reads, in copies of the molecule files:
-
-```python
-import h5py, shutil
-for k in (1, 2, 3, 4):
-    copy = f"mol3d_data/fe_input/mol3d_mil{k}.h5"                     # create mol3d_data/fe_input/ first
-    shutil.copy(f"mol3d_data/mol3d_mil{k}.h5", copy)
-    with h5py.File(copy, "r+") as f:
-        for target, source in (("smiles", "smiles_original"), ("selfies", "selfies_nostereo_original")):
-            del f[target]
-            f.copy(source, target)                              # same string type as the original column
-```
-
-Then pass `--mol_files mol3d_data/fe_input/mol3d_mil{1,2,3,4}.h5`. The label files are unchanged.
 
 - Properties: `--properties` (default: all seven).
 - Where heads attach: `--attach_at_block`, or per property `--property_attach_blocks dimension:0 ring_count:1 …`.
