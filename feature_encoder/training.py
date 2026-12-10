@@ -23,6 +23,159 @@ from metrics import (
     FocalLoss
 )
 
+
+# --- Loss construction shared by training, evaluation and loss-weight calibration ---
+def build_loss_functions(
+    property_configs: List[Dict],
+    loss_fn_type: str = "crossentropy",
+    focal_gamma: Optional[float] = None,
+    class_weights: Dict[str, torch.Tensor] = None,
+) -> Dict[str, Optional[nn.Module]]:
+    """Loss module per property: CrossEntropy / Focal for classification (with optional class weights), MSE for
+    scalar regression, None for masked sequence regression (computed in `property_loss`)."""
+    loss_functions = {}
+    for prop_cfg in property_configs:
+        name = prop_cfg["name"]
+        if prop_cfg["task"] == "classification":
+            if loss_fn_type == "focal":
+                alpha = class_weights.get(name) if class_weights else None
+                loss_functions[name] = FocalLoss(alpha=alpha, gamma=focal_gamma if focal_gamma is not None else 2.0)
+            elif class_weights is not None and name in class_weights:
+                loss_functions[name] = nn.CrossEntropyLoss(weight=class_weights[name])
+            else:
+                loss_functions[name] = nn.CrossEntropyLoss()
+        elif prop_cfg["task"] == "sequence_regression":
+            loss_functions[name] = None
+        else:
+            loss_functions[name] = nn.MSELoss()
+    return loss_functions
+
+
+def _model_loss_functions(model: nn.Module, property_configs: List[Dict], class_weights) -> Dict[str, Optional[nn.Module]]:
+    loss_fn_type = getattr(model, "loss_fn_type", "crossentropy")
+    return build_loss_functions(property_configs, loss_fn_type, getattr(model, "focal_gamma", None), class_weights)
+
+
+def property_loss(
+    prop_cfg: Dict,
+    prop_pred: torch.Tensor,
+    batch_targets: Dict[str, torch.Tensor],
+    loss_fn: Optional[nn.Module],
+    device: torch.device,
+) -> Tuple[torch.Tensor, int]:
+    """Unweighted loss of one property on one batch, and the number of values it averages over.
+
+    Classification: CrossEntropy / Focal. Scalar regression: MSE. Sequence regression: MSE over the valid
+    (unmasked) positions; circular (wrapped) squared error in radians for ring_plane_angles.
+    """
+    name = prop_cfg["name"]
+    prop_target = batch_targets[name]
+    if prop_cfg["task"] == "classification":
+        return loss_fn(prop_pred, prop_target.long()), prop_target.size(0)
+    if prop_cfg["task"] == "sequence_regression":
+        # prop_pred: (batch, max_seq_len), prop_target / mask: (batch, max_len_in_batch)
+        mask = batch_targets[name + "_mask"]
+        pred = prop_pred[:, :prop_target.size(1)]
+        if name == "ring_plane_angles":
+            diff = (pred - prop_target) * (torch.pi / 180.0)
+            squared_error = torch.atan2(torch.sin(diff), torch.cos(diff)) ** 2
+        else:
+            squared_error = (pred - prop_target) ** 2
+        n_valid = mask.sum()
+        if n_valid > 0:
+            return (squared_error * mask).sum() / n_valid, int(n_valid.item())
+        # No valid positions in this batch (all molecules have 0 rings / ring pairs)
+        return torch.tensor(0.0, device=device, requires_grad=prop_pred.requires_grad), 0
+    return loss_fn(prop_pred.squeeze(-1), prop_target.float()), prop_target.size(0)
+
+
+@torch.no_grad()
+def calibrate_task_loss_weights(
+    dataloader: DataLoader,
+    property_configs: List[Dict],
+    device: torch.device,
+    class_weights: Dict[str, torch.Tensor] = None,
+    loss_fn_type: str = "crossentropy",
+    focal_gamma: Optional[float] = None,
+    max_batches: int = 200,
+) -> Tuple[Dict[str, float], Dict[str, float]]:
+    """Per-task loss weights that give every task the same loss magnitude.
+
+    The reference magnitude of a task is the loss of an uninformed predictor that knows only the training-label
+    distribution, computed with the same loss functions as training (class weights and focal loss included):
+      - classification: constant logits log(p_c), p_c the class frequencies;
+      - scalar / sequence regression: the mean of the valid targets (circular mean for ring_plane_angles).
+    Weight = 1 / reference loss, so every weighted task loss starts at 1.0 and a weighted loss below 1 means the
+    model beats the label distribution by that factor. Without this, a cross-entropy of ~1 swamps a planar-fit MSE
+    of ~1e-4 Å² and the regression heads barely shape the shared encoder.
+
+    The reference does not depend on the random initialisation of the heads, so it is the same for every seed.
+
+    Returns:
+        (weights, reference_losses), both {prop_name: float}. A task whose reference loss is 0 or could not be
+        measured (no valid targets in the batches seen) keeps weight 1.0.
+    """
+    batches = []
+    for k, (_, _, targets) in enumerate(dataloader):
+        if k >= max_batches:
+            break
+        batches.append({name: t.to(device) for name, t in targets.items()})
+    if not batches:
+        raise ValueError("calibrate_task_loss_weights: the data loader is empty")
+
+    # Label statistics of the uninformed predictor
+    constants = {}
+    for prop_cfg in property_configs:
+        name = prop_cfg["name"]
+        if prop_cfg["task"] == "classification":
+            n_classes = prop_cfg["num_classes"]
+            counts = torch.zeros(n_classes, dtype=torch.float64, device=device)
+            for b in batches:
+                counts += torch.bincount(b[name].long().flatten(), minlength=n_classes)[:n_classes].double()
+            prior = (counts + 0.5) / (counts.sum() + 0.5 * n_classes)       # Jeffreys smoothing: no log(0)
+            constants[name] = prior.log().float()
+        elif prop_cfg["task"] == "sequence_regression":
+            values = torch.cat([b[name][b[name + "_mask"] > 0].flatten() for b in batches])
+            if values.numel() == 0:
+                constants[name] = None
+            elif name == "ring_plane_angles":
+                rad = values.double() * (torch.pi / 180.0)
+                constants[name] = float(torch.atan2(rad.sin().mean(), rad.cos().mean()) * 180.0 / torch.pi)
+            else:
+                constants[name] = float(values.double().mean())
+        else:
+            constants[name] = float(torch.cat([b[name].float().flatten() for b in batches]).double().mean())
+
+    loss_functions = build_loss_functions(property_configs, loss_fn_type, focal_gamma, class_weights)
+    weights, references = {}, {}
+    for prop_cfg in property_configs:
+        name = prop_cfg["name"]
+        if constants[name] is None:
+            print(f"  {name}: no valid targets in {len(batches)} calibration batches, weight 1.0")
+            weights[name], references[name] = 1.0, float("nan")
+            continue
+        total, count = 0.0, 0
+        for b in batches:
+            n = b[name].size(0)
+            if prop_cfg["task"] == "classification":
+                pred = constants[name].unsqueeze(0).expand(n, -1)
+            elif prop_cfg["task"] == "sequence_regression":
+                pred = torch.full((n, b[name].size(1)), constants[name], device=device)
+            else:
+                pred = torch.full((n, 1), constants[name], device=device)
+            loss, n_values = property_loss(prop_cfg, pred, b, loss_functions[name], device)
+            # weighted as in training: per molecule for classification / scalar, per valid value for sequences
+            total += float(loss) * n_values
+            count += n_values
+        reference = total / count if count else 0.0
+        references[name] = reference
+        if not np.isfinite(reference) or reference <= 0.0:
+            print(f"  {name}: reference loss {reference:.3g}, weight 1.0")
+            weights[name] = 1.0
+        else:
+            weights[name] = 1.0 / reference
+    return weights, references
+
 # --- Training & Evaluation ---
 def train_one_epoch(
     model: nn.Module,
@@ -62,32 +215,7 @@ def train_one_epoch(
     property_counts = {prop_cfg["name"]: 0 for prop_cfg in property_configs}
 
     # Build loss functions for each property
-    loss_functions = {}
-    for prop_cfg in property_configs:
-        if prop_cfg["task"] == "classification":
-            # Choose loss function based on configuration
-            if hasattr(model, 'loss_fn_type') and model.loss_fn_type == "focal":
-                # Use Focal Loss with optional class weights
-                alpha = class_weights.get(prop_cfg["name"]) if class_weights else None
-                loss_functions[prop_cfg["name"]] = FocalLoss(
-                    alpha=alpha,
-                    gamma=model.focal_gamma
-                )
-            else:
-                # Use CrossEntropyLoss with optional class weights
-                if class_weights is not None and prop_cfg["name"] in class_weights:
-                    loss_functions[prop_cfg["name"]] = nn.CrossEntropyLoss(
-                        weight=class_weights[prop_cfg["name"]]
-                    )
-                else:
-                    loss_functions[prop_cfg["name"]] = nn.CrossEntropyLoss()
-        elif prop_cfg["task"] == "sequence_regression":
-            # No pre-built loss function for masked sequence regression
-            # Will compute manually with masking in the loop below
-            loss_functions[prop_cfg["name"]] = None
-        else:
-            # Scalar regression
-            loss_functions[prop_cfg["name"]] = nn.MSELoss()
+    loss_functions = _model_loss_functions(model, property_configs, class_weights)
 
     for batch_inputs, batch_masks, batch_targets in dataloader:
         batch_inputs = batch_inputs.to(device)
@@ -111,47 +239,8 @@ def train_one_epoch(
                 if prop_name not in batch_outputs:
                     continue
 
-                prop_target = batch_targets[prop_name]
-                prop_pred = batch_outputs[prop_name]
-
-                if prop_cfg["task"] == "classification":
-                    prop_loss = loss_functions[prop_name](prop_pred, prop_target.long())
-                elif prop_cfg["task"] == "sequence_regression":
-                    # Masked loss for variable-length sequences
-                    # prop_pred: (batch_size, max_seq_len) e.g., (256, 105)
-                    # prop_target: (batch_size, max_len_in_batch) e.g., (256, 6) if max in batch is 6
-                    # Need to slice predictions to match target size
-                    mask = batch_targets[prop_name + "_mask"]  # (batch_size, max_len_in_batch)
-                    batch_max_len = prop_target.size(1)
-
-                    # Slice predictions to match batch's max length
-                    prop_pred_sliced = prop_pred[:, :batch_max_len]  # (batch_size, max_len_in_batch)
-
-                    # Use circular MSE for angles (periodic values)
-                    if prop_name == "ring_plane_angles":
-                        # Convert to radians
-                        pred_rad = prop_pred_sliced * (torch.pi / 180.0)
-                        true_rad = prop_target * (torch.pi / 180.0)
-
-                        # Compute wrapped angular difference using atan2
-                        diff = torch.atan2(torch.sin(pred_rad - true_rad), torch.cos(pred_rad - true_rad))
-                        squared_error = diff ** 2  # Squared circular distance
-                    else:
-                        # Standard squared error for non-angular sequences
-                        squared_error = (prop_pred_sliced - prop_target) ** 2
-
-                    masked_error = squared_error * mask
-
-                    # Compute mean only over valid (non-masked) positions
-                    n_valid = mask.sum()
-                    if n_valid > 0:
-                        prop_loss = masked_error.sum() / n_valid
-                    else:
-                        # No valid angles in this batch (all molecules have 0 rings)
-                        prop_loss = torch.tensor(0.0, device=device, requires_grad=True)
-                else:
-                    # Scalar regression
-                    prop_loss = loss_functions[prop_name](prop_pred.squeeze(-1), prop_target.float())
+                prop_loss, _ = property_loss(prop_cfg, batch_outputs[prop_name], batch_targets,
+                                             loss_functions[prop_name], device)
 
                 # Apply task-level loss weight for multi-task balancing
                 task_weight = 1.0
@@ -266,31 +355,7 @@ def evaluate(
             }
 
     # Build loss functions for each property
-    loss_functions = {}
-    for prop_cfg in property_configs:
-        if prop_cfg["task"] == "classification":
-            # Choose loss function based on configuration
-            if hasattr(model, 'loss_fn_type') and model.loss_fn_type == "focal":
-                # Use Focal Loss with optional class weights
-                alpha = class_weights.get(prop_cfg["name"]) if class_weights else None
-                loss_functions[prop_cfg["name"]] = FocalLoss(
-                    alpha=alpha,
-                    gamma=model.focal_gamma
-                )
-            else:
-                # Use CrossEntropyLoss with optional class weights
-                if class_weights is not None and prop_cfg["name"] in class_weights:
-                    loss_functions[prop_cfg["name"]] = nn.CrossEntropyLoss(
-                        weight=class_weights[prop_cfg["name"]]
-                    )
-                else:
-                    loss_functions[prop_cfg["name"]] = nn.CrossEntropyLoss()
-        elif prop_cfg["task"] == "sequence_regression":
-            # No pre-built loss function for masked sequence regression
-            loss_functions[prop_cfg["name"]] = None
-        else:
-            # Scalar regression
-            loss_functions[prop_cfg["name"]] = nn.MSELoss()
+    loss_functions = _model_loss_functions(model, property_configs, class_weights)
 
     with torch.no_grad():
         autocast_ctx = (

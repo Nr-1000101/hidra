@@ -9,27 +9,87 @@ along with label encoding for classification tasks.
 """
 
 import json
+import os
 import re
-from typing import List, Dict, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import selfies as sf
 
+RESERVED_TOKENS = ["<pad>", "<unk>", "<bos>", "<eos>"]
+
+# Vocabularies, by mode. The first entry is the default for training new models.
+#   smiles_vocab_fe.json   v2 + ring closures %10..%99 (feature encoder; adds '#', '/', '\', 'I', '9', charges, ...)
+#   smiles_vocab_v2.json   v1 + every token of the mol3d / external strings (encoder-decoder, 243 tokens)
+#   smiles_vocab.json      v1, 166 tokens: no '#', '/', '\', 'I' or ring closure above 8. Released 8-block weights.
+# Every later vocabulary only appends to the earlier one, so the ids of a v1 checkpoint keep their meaning.
+VOCAB_FILES = {
+    "smiles": ["smiles_vocab_fe.json", "smiles_vocab_v2.json", "smiles_vocab.json"],
+    "selfies": ["selfies_vocab_v2.json", "selfies_vocab.json"],
+}
+DATA_DIRS = ("mol3d_data", os.path.join("..", "mol3d_data"),
+             os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mol3d_data"))
+
+
+def find_data_file(name: str) -> str:
+    """Path of `name` in mol3d_data/ (from the repository root, from feature_encoder/, or next to this file)."""
+    if os.path.exists(name):
+        return name
+    for d in DATA_DIRS:
+        path = os.path.join(d, name)
+        if os.path.exists(path):
+            return path
+    raise FileNotFoundError(f"{name} not found in any of {DATA_DIRS}")
+
+
+def default_vocab_file(mode: str) -> str:
+    """Vocabulary for training a new model in `mode` ("smiles" / "selfies")."""
+    return find_data_file(VOCAB_FILES[mode][0])
+
+
+def vocab_file_for_size(mode: str, vocab_size: int) -> str:
+    """The vocabulary file of `mode` with `vocab_size` tokens (for checkpoints that do not store their vocabulary)."""
+    for name in VOCAB_FILES[mode]:
+        try:
+            path = find_data_file(name)
+        except FileNotFoundError:
+            continue
+        with open(path) as f:
+            if len(json.load(f)["tokens"]) == vocab_size:
+                return path
+    raise FileNotFoundError(f"no {mode} vocabulary with {vocab_size} tokens in mol3d_data/ ({VOCAB_FILES[mode]})")
+
 
 # --- Vocab Loader ---
-def load_vocab(vocab_file: str) -> Tuple[List[str], Dict[str, int], Dict[int, str]]:
-    """Load vocabulary from JSON file.
+def vocab_from_tokens(tokens: Sequence[str]) -> dict:
+    """Vocabulary dict in the JSON layout ({"tokens", "token_to_id", "id_to_token"}) from an ordered token list."""
+    tokens = list(tokens)
+    return {"tokens": tokens, "token_to_id": {t: i for i, t in enumerate(tokens)},
+            "id_to_token": {str(i): t for i, t in enumerate(tokens)}}
+
+
+def load_vocab(vocab: Union[str, dict, Sequence[str]]) -> Tuple[List[str], Dict[str, int], Dict[int, str]]:
+    """Load vocabulary from a JSON file, a vocabulary dict or an ordered token list.
 
     Args:
-        vocab_file: Path to vocab JSON file
+        vocab: Path to vocab JSON file, dict with a "tokens" list, or the token list itself
 
     Returns:
         tokens: List of all tokens
         token_to_id: Token string to ID mapping
         id_to_token: ID to token string mapping
     """
-    with open(vocab_file, "r") as f:
-        vocab = json.load(f)
-    return vocab["tokens"], vocab["token_to_id"], {int(k): v for k, v in vocab["id_to_token"].items()}
+    if isinstance(vocab, (str, os.PathLike)):
+        with open(vocab, "r") as f:
+            vocab = json.load(f)
+    elif not isinstance(vocab, dict):
+        vocab = vocab_from_tokens(vocab)
+    if "token_to_id" not in vocab:
+        vocab = vocab_from_tokens(vocab["tokens"])
+    tokens = list(vocab["tokens"])
+    for reserved in RESERVED_TOKENS:
+        if reserved not in vocab["token_to_id"]:
+            raise ValueError(f"vocabulary lacks the reserved token {reserved}")
+    return tokens, dict(vocab["token_to_id"]), {int(k): v for k, v in vocab["id_to_token"].items()}
 
 
 # --- Label Encoder ---
@@ -66,34 +126,75 @@ class LabelEncoder:
         return len(self.label_to_idx.get(property_name, {}))
 
 
-# --- SELFIES Tokenizer ---
-class SelfiesTokenizer:
-    """Tokenizer for SELFIES molecular representations."""
+class _VocabTokenizer:
+    """Shared vocabulary handling of the SMILES and SELFIES tokenizers."""
 
-    def __init__(self, vocab_file: str):
-        """Initialize tokenizer from vocabulary file.
+    mode = None
+
+    def __init__(self, vocab_file: Union[str, dict, Sequence[str]]):
+        """Initialize tokenizer from a vocabulary.
 
         Args:
-            vocab_file: Path to SELFIES vocabulary JSON
+            vocab_file: Path to the vocabulary JSON, or a vocabulary dict / token list (as stored in checkpoints)
         """
+        self.vocab_file = vocab_file if isinstance(vocab_file, (str, os.PathLike)) else None
         self.tokens, self.token_to_id, self.id_to_token = load_vocab(vocab_file)
-        self.reserved_tokens = ["<pad>", "<unk>", "<bos>", "<eos>"]
+        self.reserved_tokens = list(RESERVED_TOKENS)
+        self.unk_id = self.token_to_id["<unk>"]
+
+    def tokenize(self, s: str) -> List[str]:
+        raise NotImplementedError
 
     def encode(self, s: str, add_special: bool = True) -> List[int]:
-        """Encode SELFIES string to token IDs.
+        """Encode a string to token IDs; tokens outside the vocabulary become <unk>.
 
         Args:
-            s: SELFIES string
+            s: SMILES / SELFIES string
             add_special: Whether to add BOS/EOS tokens
 
         Returns:
             List of token IDs
         """
-        toks = list(sf.split_selfies(s))
-        ids = [self.token_to_id.get(t, self.token_to_id["<unk>"]) for t in toks]
+        ids = [self.token_to_id.get(t, self.unk_id) for t in self.tokenize(s)]
         if add_special:
             return [self.token_to_id["<bos>"]] + ids + [self.token_to_id["<eos>"]]
         return ids
+
+    def unknown_tokens(self, s: str) -> List[str]:
+        """Tokens of `s` that encode() maps to <unk>."""
+        return [t for t in self.tokenize(s) if t not in self.token_to_id or t == "<unk>"]
+
+    def coverage(self, strings: Sequence[str], top: int = 10) -> dict:
+        """How many strings contain tokens outside the vocabulary (encoded as <unk>), and which tokens."""
+        from collections import Counter
+        missing: Counter = Counter()
+        n_with = 0
+        for s in strings:
+            unk = self.unknown_tokens(s)
+            n_with += bool(unk)
+            missing.update(unk)
+        return {"n_strings": len(strings), "n_with_unknown": n_with,
+                "fraction_with_unknown": n_with / max(len(strings), 1),
+                "unknown_tokens": dict(missing.most_common(top))}
+
+    def vocab_dict(self) -> dict:
+        """The vocabulary in the JSON layout, for storing in a checkpoint."""
+        return vocab_from_tokens(self.tokens)
+
+    @property
+    def vocab_size(self) -> int:
+        return len(self.tokens)
+
+
+# --- SELFIES Tokenizer ---
+class SelfiesTokenizer(_VocabTokenizer):
+    """Tokenizer for SELFIES molecular representations."""
+
+    mode = "selfies"
+
+    def tokenize(self, s: str) -> List[str]:
+        """Split a SELFIES string into its bracketed symbols."""
+        return list(sf.split_selfies(s))
 
     def decode(self, ids: List[int]) -> str:
         """Decode token IDs back to SELFIES string.
@@ -104,59 +205,43 @@ class SelfiesTokenizer:
         Returns:
             SELFIES string
         """
-        toks = [self.id_to_token.get(i, "?") for i in ids]
+        toks = [self.id_to_token.get(int(i), "<unk>") for i in ids]
         toks = [t for t in toks if t not in self.reserved_tokens]
         return sf.decoder("".join(toks))
 
-    @property
-    def vocab_size(self) -> int:
-        return len(self.tokens)
-
 
 # --- SMILES Tokenizer ---
+# Outside brackets SMILES allows only the organic subset (B C N O P S F Cl Br I; aromatic b c n o p s), so Cl and Br
+# are the only two-letter symbols there; every other element is a bracket atom, matched whole. The former pattern
+# `[A-Z][a-z]?` read "Sc" in aromatic "CSc1ccccc1" as scandium, and re.findall() silently skipped every character no
+# alternative matched (aromatic atoms, ':', '~', ...). Two-digit ring closures are '%nn'. Any character outside the
+# grammar is now its own token, which encodes as <unk> and is counted, instead of vanishing.
 SMILES_REGEX = re.compile(
-    r"""([A-Z][a-z]?               # single and multi-letter atoms
-        | \[ [^\]]+ \]             # bracketed expressions
-        | @@?                      # stereochemistry @ / @@
-        | [=#\+/\\-]               # bonds (hyphen at end to avoid range)
-        | \(|\)|\.|\*              # parentheses, dot, wildcard
-        | \d                       # single-digit ring closures
-        | %\d{2}                   # two-digit ring closures
+    r"""(\[[^\]]+\]              # bracket atoms, kept whole: [C@@H], [N+], [nH], [Sc]
+        | Cl | Br                  # the two-letter organic-subset elements
+        | [A-Z]                    # B C N O P S F I (and any other upper-case letter -> <unk>)
+        | [bcnops]                 # aromatic atoms (not in the vocabularies: give kekulized SMILES)
+        | %\d{2}                   # ring closures 10-99
+        | \d                       # ring closures 0-9
+        | [=\#$:~/\\\-+]            # bonds: double, triple, quadruple, aromatic, any, E/Z up/down, single
+        | [().*@]                  # branches, disconnection, wildcard, chirality
+        | .                        # anything else: one token, encoded as <unk>
     )""",
-    re.X
+    re.X | re.S,
 )
 
-class SmilesTokenizer:
+
+class SmilesTokenizer(_VocabTokenizer):
     """Tokenizer for SMILES molecular representations."""
 
-    def __init__(self, vocab_file: str):
-        """Initialize tokenizer from vocabulary file.
+    mode = "smiles"
 
-        Args:
-            vocab_file: Path to SMILES vocabulary JSON
-        """
-        self.tokens, self.token_to_id, self.id_to_token = load_vocab(vocab_file)
-        self.reserved_tokens = ["<pad>", "<unk>", "<bos>", "<eos>"]
+    def tokenize(self, s: str) -> List[str]:
+        """Split a SMILES string into tokens; the tokens always join back to the input string."""
+        return SMILES_REGEX.findall(s)
 
-    def _tokenize_smiles(self, smiles: str) -> List[str]:
-        """Tokenize SMILES string into tokens using regex pattern."""
-        return [t for t in SMILES_REGEX.findall(smiles) if t]
-
-    def encode(self, s: str, add_special: bool = True) -> List[int]:
-        """Encode SMILES string to token IDs.
-
-        Args:
-            s: SMILES string
-            add_special: Whether to add BOS/EOS tokens
-
-        Returns:
-            List of token IDs
-        """
-        toks = self._tokenize_smiles(s)
-        ids = [self.token_to_id.get(t, self.token_to_id["<unk>"]) for t in toks]
-        if add_special:
-            return [self.token_to_id["<bos>"]] + ids + [self.token_to_id["<eos>"]]
-        return ids
+    # backward-compatible name
+    _tokenize_smiles = tokenize
 
     def decode(self, ids: List[int]) -> str:
         """Decode token IDs back to SMILES string.
@@ -167,10 +252,13 @@ class SmilesTokenizer:
         Returns:
             SMILES string
         """
-        toks = [self.id_to_token.get(i, "?") for i in ids]
+        toks = [self.id_to_token.get(int(i), "<unk>") for i in ids]
         toks = [t for t in toks if t not in self.reserved_tokens]
         return "".join(toks)
 
-    @property
-    def vocab_size(self) -> int:
-        return len(self.tokens)
+
+def tokenizer_for(mode: str, vocab: Union[str, dict, Sequence[str]]) -> _VocabTokenizer:
+    """SmilesTokenizer or SelfiesTokenizer for `mode` with the given vocabulary."""
+    if mode not in VOCAB_FILES:
+        raise ValueError(f"unknown mode {mode!r}; expected one of {list(VOCAB_FILES)}")
+    return (SmilesTokenizer if mode == "smiles" else SelfiesTokenizer)(vocab)

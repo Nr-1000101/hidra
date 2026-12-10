@@ -16,7 +16,7 @@ multi-task learning), with optional cross-attention feedback from earlier predic
 | `chirality` | binary | 0 achiral, 1 chiral |
 | `n_symmetry_planes` | classification, 4 classes | 0, 1, 2, "3+" |
 | `point_group` | classification, 15 classes | C1, Cs, C2v, … (rare groups → "Other") |
-| `planar_fit_error` | per-ring regression (up to 15 rings) | Å, deviation of each ring from its best-fit plane |
+| `planar_fit_error` | per-ring regression (up to 15 rings) | Å, RMS distance of each ring's atoms from the ring's best-fit plane |
 | `ring_plane_angles` | per-ring-pair regression (up to 105 pairs) | degrees between ring planes, pairs (i, j) with i < j |
 
 - **Architecture:** token and position embeddings, a stack of transformer encoder blocks (8 heads, FFN 2048,
@@ -25,11 +25,13 @@ multi-task learning), with optional cross-attention feedback from earlier predic
 - **Training data:** a curated Molecule3D fork (3.9 M molecules, PubChemQC B3LYP/6-31G\* geometries). Labels come from
   the DFT geometry: PCA dimensionality, symmetry by SOFI, rings from RDKit `GetRingInfo().AtomRings()` in that order.
 - **Class definitions and binning:** `mol3d_data/label_specs.json`.
-- **Tokenizer:** `mol3d_data/smiles_vocab.json` (v1, 166 tokens) or `mol3d_data/selfies_vocab.json` (109 tokens), with
-  `feature_encoder/tokenizers.py`.
+- **Tokenizer:** `feature_encoder/tokenizers.py`. New models: `mol3d_data/smiles_vocab_fe.json` (333 tokens: the
+  encoder-decoder's v2 plus ring closures `%10`–`%99`) or `mol3d_data/selfies_vocab_v2.json`, stored in the
+  checkpoint. Released weights: `mol3d_data/smiles_vocab.json` (v1, 166 tokens) or `mol3d_data/selfies_vocab.json`
+  (109 tokens). Each vocabulary only appends to the previous one, so token ids keep their meaning.
 - **Weights** on [Google Drive](https://drive.google.com/drive/folders/1_sJkcARRjbuQdkclC0zKPkyn-_S9gcQW), two models with
   the same architecture (d_model 512, 8 encoder blocks, all seven heads on the last block, 33 M parameters; batch 256,
-  OneCycle learning rate 3e-5 base):
+  OneCycle schedule, base learning rate 1e-4):
 
   | file | input | vocabulary | trained epochs |
   |---|---|---|---|
@@ -47,7 +49,7 @@ multi-task learning), with optional cross-attention feedback from earlier predic
 | numpy · h5py · selfies · scikit-learn | 2.3.5 · 3.16.0 · 2.2.0 · 1.9.0 | 2.3.5 · 3.16.0 · 2.2.0 · 1.9.1 |
 | rdkit (input normalisation only) | 2026.3.6 | 2026.3.6 |
 
-Full package lists: `../environment/`. Pinned set: `requirements-tested.txt`. All 117 tests pass on the tested install.
+Full package lists: `../environment/`. Pinned set: `requirements-tested.txt`. The test suite passes on the tested install.
 
 **Compatibility notes**
 - **torch ≥ 2.6** loads with `weights_only=True` by default, which cannot read the checkpoint's pickled `LabelEncoder`.
@@ -55,7 +57,9 @@ Full package lists: `../environment/`. Pinned set: `requirements-tested.txt`. Al
 - **Module name `tokenizers`:** `feature_encoder/tokenizers.py` has the same name as the Hugging Face `tokenizers`
   package. Scripts in this repository find the local file first. If you import the encoder from other code where
   Hugging Face `tokenizers` is installed, put `feature_encoder/` first on `sys.path`.
-- **Vocabulary:** always v1. The encoder-decoder's `smiles_vocab_v2.json` / `selfies_vocab_v2.json` do not fit these weights.
+- **Vocabulary:** the released weights need the v1 vocabularies; `predict_properties.py` and `inference.py` pick the
+  vocabulary from the checkpoint (stored since 2026-12) or, for older checkpoints, the `mol3d_data/` file of the
+  checkpoint's vocabulary size. New training uses `smiles_vocab_fe.json` / `selfies_vocab_v2.json` by default.
 - **Devices:** CPU, CUDA and ROCm all work (`--device cuda`). Training runs in fp32 on one device.
 
 ## Install
@@ -80,19 +84,22 @@ print(ck["vocab_size"], ck["d_model"], ck["n_encoder_blocks"], [p["name"] for p 
 
 ## Input strings
 
-The tokenizer does not normalise input. Unknown pieces are handled silently, without an error:
+The tokenizer does not normalise input. Unknown pieces do not raise an error:
 
-- **Aromatic lowercase atoms (`c`, `n`, `o`) are dropped.** The SMILES pattern matches upper-case element symbols only.
-  Give kekulized SMILES (`C1=CC=CC=C1`, not `c1ccccc1`).
-- **Tokens outside the vocabulary become `<unk>`.** The SMILES v1 vocabulary has no `#` (triple bond), `/` or `\` (E/Z
-  bonds); they were `<unk>` in training too. The SELFIES model was trained on SELFIES *without* stereochemistry, so
-  stereo tokens such as `[C@H1]` are `<unk>` for it.
+- **Aromatic lowercase atoms (`c`, `n`, `o`) are not in any vocabulary** and encode as `<unk>`. Give kekulized SMILES
+  (`C1=CC=CC=C1`, not `c1ccccc1`).
+- **Tokens outside the vocabulary become `<unk>`.** The SMILES v1 vocabulary of the released model has no `#` (triple
+  bond), `/` or `\` (E/Z bonds), unbracketed `I` or ring closure above 8; they were `<unk>` in its training too
+  (about a quarter of the molecules). The released SELFIES model was trained on SELFIES *without* stereochemistry, so
+  stereo tokens such as `[C@H1]` are `<unk>` for it. The default vocabularies for new training cover all of these;
+  training prints the share of molecules that still contain `<unk>` and the most frequent missing tokens.
+- **Characters outside the SMILES grammar** become one `<unk>` token each (they used to be skipped silently).
 
 `feature_encoder/predict_properties.py` rewrites SMILES input into each model's training form and reports the number of
 `<unk>` tokens per molecule:
 - SMILES model: canonical, kekulized, isomeric SMILES;
-- SELFIES model: SELFIES encoded from the canonical, kekulized SMILES without stereochemistry (as in
-  `dataset/scripts/data_mine.ipynb`), under the project's SELFIES constraints.
+- SELFIES model: SELFIES encoded from the canonical, kekulized SMILES, without stereochemistry for the released
+  (v1-vocabulary) model as in `dataset/scripts/data_mine.ipynb`, under the project's SELFIES constraints.
 
 To do it yourself for the SMILES model:
 
@@ -129,11 +136,15 @@ rows[0]["unknown_tokens"]         # > 0: part of the string was not in the vocab
 The per-ring heads always emit fixed-length vectors (15 and 105 values). Only the first n_rings (or
 n_rings·(n_rings−1)/2) entries are meaningful. `predict_properties.py` cuts them using RDKit's ring count of the molecule.
 
-**`feature_encoder/inference.py`**, the original one-molecule command line, has three limitations:
+`planar_fit_error` of the released weights is in the units of their training labels, which divided a ring's summed
+squared out-of-plane distances S by the atom count of the whole molecule minus one: sqrt(S / (N_mol − 1)). The labels
+are now the plain RMS distance sqrt(S / n_ring) (`dataset/scripts/geometry_and_point_groups.ipynb`); multiply a
+released model's value by sqrt((N_mol − 1) / n_ring), N_mol counting hydrogens, to compare.
+
+**`feature_encoder/inference.py`**, the original one-molecule command line, has two limitations:
 - It works only for models trained *without* `planar_fit_error` and `ring_plane_angles`. With them, which is the
   default property set, it stops with `RuntimeError: a Tensor with 105 elements cannot be converted to Scalar`.
 - It does not normalise input.
-- It assumes SMILES, because the training script does not store the input mode, so it cannot load the SELFIES model.
 
 ```bash
 python feature_encoder/inference.py --model <model trained without the per-ring heads> --smiles "OC1=CC=CC=C1" --show-all-probs
@@ -146,7 +157,6 @@ The training data are in [hidra_data](https://drive.google.com/drive/folders/100
 and `mol3d_feat_mil<k>.h5` (the property labels).
 
 ```bash
-mkdir -p runs/fe_full        # --save_dir must exist before training starts
 python feature_encoder/transformer.py \
     --mol_files mol3d_data/mol3d_mil{1,2,3,4}.h5 --feat_files mol3d_data/mol3d_feat_mil{1,2,3,4}.h5 \
     --mode smiles --d_model 512 --n_encoder_blocks 4 --batch_size 64 --epochs 20 \
@@ -156,14 +166,16 @@ python feature_encoder/transformer.py \
 This example uses the script's defaults. The settings of a trained checkpoint are stored in its `training_args`,
 `d_model`, `n_encoder_blocks` and `property_configs`.
 
-**Reproducing the released models.** Their checkpoints record 8 encoder blocks, d_model 512, batch 256, base learning
-rate 3e-5 with the OneCycle schedule (10 % warm-up), 99 (SMILES) / 100 (SELFIES) epochs, and all seven heads on the last
+**Reproducing the released models.** They used 8 encoder blocks, d_model 512, batch 256, base learning
+rate 1e-4 with the OneCycle schedule (10 % warm-up; scaled by the script to 1e-4 · 256/64 / √8 ≈ 1.4e-4), 99 (SMILES) / 100 (SELFIES) epochs, and all seven heads on the last
 block without cross-attention. Options not recorded in the checkpoint (loss function, early stopping) are assumed to
-be the defaults.
+be the defaults. `--vocab_file mol3d_data/smiles_vocab.json` reproduces their v1 vocabulary; the task loss weights of
+those runs are not recorded, so `--task_loss_weights uniform` reproduces the script's behaviour at the time.
 
 ```bash
 python feature_encoder/transformer.py --mol_files ... --feat_files ... --mode smiles \
-    --d_model 512 --n_encoder_blocks 8 --batch_size 256 --lr 3e-5 --scheduler onecycle --warmup_pct 0.1 --epochs 100 \
+    --d_model 512 --n_encoder_blocks 8 --batch_size 256 --lr 1e-4 --scheduler onecycle --warmup_pct 0.1 --epochs 100 \
+    --vocab_file mol3d_data/smiles_vocab.json --task_loss_weights uniform \
     --save_dir runs/fe_smiles
 ```
 
@@ -191,7 +203,16 @@ Then pass `--mol_files mol3d_data/fe_input/mol3d_mil{1,2,3,4}.h5`. The label fil
 - Properties: `--properties` (default: all seven).
 - Where heads attach: `--attach_at_block`, or per property `--property_attach_blocks dimension:0 ring_count:1 …`.
 - Hierarchical feedback: `--enable_cross_attention`.
-- Imbalanced classes: `--loss_fn focal --focal_gamma 2 --focal_alpha auto`; per-task weights with `--task_loss_weights`.
+- Imbalanced classes: `--loss_fn focal --focal_gamma 2 --focal_alpha auto`.
+- Task loss weights (`--task_loss_weights`): `auto` (default) calibrates them so every task has the same loss
+  magnitude. Before training, each task's reference loss is the loss of a predictor that knows only the
+  training-label distribution (class frequencies; mean of the regression targets, circular for angles), measured on
+  `--loss_weight_calibration_batches` (200) random training batches with the training loss functions, class weights
+  included; the weight is 1 / reference loss, so every weighted task loss starts near 1. Without it a cross-entropy
+  of ~1 outweighs a planar-fit MSE of ~1e-4 Å² by four orders of magnitude. `uniform` sets all weights to 1;
+  `'dimension:2.0 chirality:1.5'` sets them by hand. The weights are printed and stored in the checkpoint, and a
+  resumed run reuses them.
+- Vocabulary: `--vocab_file` (default `mol3d_data/smiles_vocab_fe.json` / `mol3d_data/selfies_vocab_v2.json`).
 - Resume: `--resume_from runs/fe_full/last_checkpoint.pt [--additional_epochs N]`.
 - Outputs: `best_model.pt` (best combined validation score), `last_checkpoint.pt`, `training_history.csv`,
   `val_metrics.json`, `test_metrics.json`, confusion matrices (`*.pkl`).
@@ -200,7 +221,6 @@ Then pass `--mol_files mol3d_data/fe_input/mol3d_mil{1,2,3,4}.h5`. The label fil
 Toy run (CPU, about 7 min, mostly file loading):
 
 ```bash
-mkdir -p toy_fe
 python feature_encoder/transformer.py --mol_files mol3d_data/mol3d_mil1.h5 --feat_files mol3d_data/mol3d_feat_mil1.h5 \
     --max_molecules 2000 --epochs 2 --d_model 64 --n_encoder_blocks 2 --batch_size 32 --save_dir toy_fe --device cpu
 python feature_encoder/predict_properties.py --model toy_fe/best_model.pt --smiles "c1ccc2ccccc2c1"
@@ -212,15 +232,17 @@ python feature_encoder/predict_properties.py --model toy_fe/best_model.pt --smil
 - `model_state_dict`;
 - `property_configs` (name, task, number of classes, attachment block, cross-attention);
 - `vocab_size`, `max_len`, `d_model`, `n_encoder_blocks`;
+- `mode` and `vocab` (the token list), since 2026-12; older checkpoints have neither;
 - `label_encoder`, a pickled `tokenizers.LabelEncoder` mapping class index to label per property, so
   `feature_encoder/` must be importable;
-- `class_weights`, `val_property_metrics`, `epoch`, `training_args`;
+- `class_weights`, `val_property_metrics`, `epoch`, `training_args` (since 2026-12 with `loss_fn`, `task_loss_weights`,
+  `vocab_file`);
 - the optimizer, scheduler and early-stopping states for resuming.
 
 ## Tests
 
 ```bash
-python feature_encoder/tests.py        # 117 tests; the data tests skip without mol3d_data/mol3d_mil1.h5
+python feature_encoder/tests.py        # 126 tests; the data tests skip without mol3d_data/mol3d_mil1.h5
 ```
 
 ## Citation

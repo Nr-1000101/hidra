@@ -17,6 +17,7 @@ import argparse
 import torch
 from typing import Dict, Any, List, Tuple
 from transformer import HierarchicalTransformer, SmilesTokenizer, SelfiesTokenizer, LabelEncoder
+from tokenizers import tokenizer_for, vocab_file_for_size
 
 
 class MolecularPropertyPredictor:
@@ -42,15 +43,14 @@ class MolecularPropertyPredictor:
         self.property_configs = self.checkpoint['property_configs']
         self.label_encoder = self.checkpoint['label_encoder']
 
-        # Detect mode from checkpoint (default to smiles if not stored)
-        self.mode = self.checkpoint.get('mode', 'smiles')
+        # Detect mode from checkpoint (older checkpoints: from the v1 vocabulary size, else SMILES)
+        self.mode = self.checkpoint.get('mode') or {166: 'smiles', 109: 'selfies'}.get(self.vocab_size, 'smiles')
 
-        # Initialize tokenizer
-        vocab_file = f"mol3d_data/{self.mode}_vocab.json"
-        if self.mode == "smiles":
-            self.tokenizer = SmilesTokenizer(vocab_file)
-        else:
-            self.tokenizer = SelfiesTokenizer(vocab_file)
+        # Initialize tokenizer: the vocabulary stored in the checkpoint, else the mol3d_data/ file of the same size
+        vocab = self.checkpoint.get('vocab') or vocab_file_for_size(self.mode, self.vocab_size)
+        self.tokenizer = tokenizer_for(self.mode, vocab)
+        if self.tokenizer.vocab_size != self.vocab_size:
+            raise ValueError(f"vocabulary has {self.tokenizer.vocab_size} tokens, the model {self.vocab_size}")
 
         # Initialize model
         self.model = HierarchicalTransformer(

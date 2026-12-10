@@ -38,12 +38,12 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, random_split
 
 # Import all components from the package
-from tokenizers import LabelEncoder, SelfiesTokenizer, SmilesTokenizer
+from tokenizers import LabelEncoder, SelfiesTokenizer, SmilesTokenizer, default_vocab_file, find_data_file, tokenizer_for, vocab_file_for_size
 from dataset import H5SequenceDataset, collate_fn
 from model import HierarchicalTransformer
 from metrics import FocalLoss, compute_class_weights
 from early_stopping import EarlyStoppingMonitor
-from training import train_one_epoch, evaluate
+from training import train_one_epoch, evaluate, calibrate_task_loss_weights
 
 # Reproducibility: seed is set in main() via --seed argument
 
@@ -110,6 +110,12 @@ def main():
     parser.add_argument("--d_model", type=int, default=512, help="Model dimension")
     parser.add_argument("--n_encoder_blocks", type=int, default=4, help="Number of encoder blocks in the stack")
     parser.add_argument("--mode", choices=["smiles", "selfies"], default="smiles", help="Input format")
+    parser.add_argument(
+        "--vocab_file",
+        default=None,
+        help="Vocabulary JSON (default: mol3d_data/smiles_vocab_fe.json for SMILES, which covers '#', '/', '\\', 'I' "
+             "and ring closures 9 and %%10-%%99; mol3d_data/selfies_vocab_v2.json for SELFIES). "
+             "mol3d_data/<mode>_vocab.json is v1, the vocabulary of the released weights, which lacks them.")
     parser.add_argument("--device", default=None, help="Device (cuda/cpu)")
     parser.add_argument(
         "--properties",
@@ -175,8 +181,17 @@ def main():
     parser.add_argument(
         "--task_loss_weights",
         type=str,
-        default="",
-        help="Per-task loss weights for multi-task balancing (space-separated property:weight pairs, e.g., 'dimension:2.0 chirality:1.5'). Empty = uniform weights (1.0 for all)"
+        default="auto",
+        help="Per-task loss weights for multi-task balancing. 'auto' (default): calibrated so every task has the same "
+             "loss magnitude, weight = 1 / loss of a predictor that knows only the training-label distribution "
+             "(see training.calibrate_task_loss_weights). 'uniform': 1.0 for all (the behaviour before 2026-12). "
+             "Or space-separated property:weight pairs, e.g. 'dimension:2.0 chirality:1.5' (unlisted: 1.0)."
+    )
+    parser.add_argument(
+        "--loss_weight_calibration_batches",
+        type=int,
+        default=200,
+        help="Training batches (a seeded random sample) used to calibrate --task_loss_weights auto (default: 200)"
     )
     parser.add_argument(
         "--save_dir",
@@ -281,15 +296,27 @@ def main():
     print("Using device:", device)
 
     # Initialize tokenizer
-    # Try both relative paths (from feature_encoder/ and from repo root)
-    vocab_file = f"../mol3d_data/{args.mode}_vocab.json"
-    if not os.path.exists(vocab_file):
-        vocab_file = f"mol3d_data/{args.mode}_vocab.json"
-    if args.mode == "smiles":
-        tokenizer = SmilesTokenizer(vocab_file)
+    # Resumed runs keep the vocabulary stored in their checkpoint, so token ids keep their meaning.
+    resume_vocab, resume_vocab_size = None, None
+    if args.resume_from is not None:
+        _ck = torch.load(args.resume_from, map_location="cpu", weights_only=False)
+        resume_vocab, resume_vocab_size = _ck.get("vocab"), _ck.get("vocab_size")
+        if _ck.get("mode") not in (None, args.mode):
+            raise ValueError(f"--mode {args.mode} but the checkpoint was trained with mode {_ck['mode']}")
+        del _ck
+    if resume_vocab is not None and args.vocab_file is None:
+        tokenizer = tokenizer_for(args.mode, resume_vocab)
+        vocab_file = "<checkpoint>"
+    elif resume_vocab_size is not None and args.vocab_file is None:
+        # older checkpoints store only the size: take the vocabulary file of that size (v1: 166 / 109 tokens)
+        vocab_file = vocab_file_for_size(args.mode, resume_vocab_size)
+        tokenizer = tokenizer_for(args.mode, vocab_file)
     else:
-        tokenizer = SelfiesTokenizer(vocab_file)
-    print(f"Vocab size: {tokenizer.vocab_size}")
+        vocab_file = find_data_file(args.vocab_file) if args.vocab_file else default_vocab_file(args.mode)
+        tokenizer = tokenizer_for(args.mode, vocab_file)
+        if resume_vocab is not None and tokenizer.tokens != list(resume_vocab["tokens"]):
+            raise ValueError(f"{vocab_file} differs from the vocabulary stored in {args.resume_from}")
+    print(f"Vocabulary: {vocab_file} ({tokenizer.vocab_size} tokens)")
 
     # Initialize label encoder and fit on all data
     label_encoder = LabelEncoder()
@@ -352,6 +379,14 @@ def main():
         max_len=args.max_len,
         max_molecules=args.max_molecules
     )
+
+    # Tokens outside the vocabulary become <unk>; report them instead of training on them silently
+    sample = random.Random(args.seed).sample(range(len(dataset.sequences)), min(20000, len(dataset.sequences)))
+    coverage = tokenizer.coverage([dataset.sequences[i] for i in sample])
+    print(f"Vocabulary coverage ({coverage['n_strings']} sampled strings): "
+          f"{100 * coverage['fraction_with_unknown']:.2f}% contain <unk> tokens")
+    if coverage["n_with_unknown"]:
+        print(f"  WARNING: most frequent tokens outside the vocabulary: {coverage['unknown_tokens']}")
 
     # Split dataset
     n = len(dataset)
@@ -644,17 +679,45 @@ def main():
                 else:
                     print(f"  {prop_name}: Using CrossEntropyLoss with weights: min={weights.min():.4f}, max={weights.max():.4f}, ratio={weights.max()/weights.min():.1f}:1")
 
-    # Parse task-level loss weights for multi-task balancing
-    task_loss_weights = {}
-    if args.task_loss_weights:
+    # Task-level loss weights for multi-task balancing
+    task_loss_weights = None
+    weight_spec = args.task_loss_weights.strip().lower()
+    property_names = [cfg["name"] for cfg in property_configs]
+    if weight_spec == "auto" and len(property_configs) > 1:
+        stored = None
+        if args.resume_from is not None:
+            stored = checkpoint.get("training_args", {}).get("task_loss_weights")
+        if stored:
+            task_loss_weights = {k: float(v) for k, v in stored.items() if k in property_names}
+            print(f"\nTask loss weights (auto, from the checkpoint being resumed):")
+        else:
+            n_cal = args.loss_weight_calibration_batches * args.batch_size
+            g = torch.Generator().manual_seed(args.seed)
+            pick = torch.randperm(len(train_ds), generator=g)[:n_cal].tolist()
+            cal_loader = DataLoader(torch.utils.data.Subset(train_ds, pick), batch_size=args.batch_size,
+                                    shuffle=False, collate_fn=collate_fn, num_workers=4)
+            print(f"\nCalibrating task loss weights to equal loss magnitudes on {len(pick)} training molecules...")
+            task_loss_weights, reference_losses = calibrate_task_loss_weights(
+                cal_loader, property_configs, device, class_weights=class_weights,
+                loss_fn_type=args.loss_fn, focal_gamma=args.focal_gamma if args.loss_fn == "focal" else None,
+                max_batches=args.loss_weight_calibration_batches)
+            for name in property_names:
+                print(f"  {name}: reference loss {reference_losses[name]:.4g}")
+            print("Task loss weights (auto, weight = 1 / reference loss; every weighted task loss starts at ~1):")
+        for name in property_names:
+            print(f"  {name}: weight={task_loss_weights.get(name, 1.0):.4g}")
+    elif weight_spec in ("auto", "uniform", "none", ""):
+        print("\nTask loss weights: uniform (1.0 for every task)")
+    else:
+        task_loss_weights = {}
         print(f"\nParsing task-level loss weights for multi-task balancing...")
         for pair in args.task_loss_weights.split():
             prop_name, weight_str = pair.split(":")
+            if prop_name not in property_names:
+                raise ValueError(f"--task_loss_weights: {prop_name!r} is not a trained property ({property_names})")
             task_loss_weights[prop_name] = float(weight_str)
-            print(f"  {prop_name}: weight={float(weight_str):.2f}")
-        print(f"  Total expected weighted loss (estimated): ~{sum(task_loss_weights.values()) * 0.14:.2f}")
-    else:
-        task_loss_weights = None
+        for name in property_names:
+            print(f"  {name}: weight={task_loss_weights.get(name, 1.0):.4g}")
 
     # Create learning rate scheduler
     scheduler = None
@@ -752,6 +815,7 @@ def main():
 
     # Initialize training history CSV
     import csv
+    os.makedirs(args.save_dir, exist_ok=True)
     history_path = os.path.join(args.save_dir, "training_history.csv")
     # Build header based on properties and their task types
     history_header = ["epoch", "train_loss", "val_loss", "val_rmse", "lr"]
@@ -962,6 +1026,8 @@ def main():
                 "best_val_metric": best_val_metric,
                 "property_configs": property_configs,
                 "vocab_size": tokenizer.vocab_size,
+                "mode": args.mode,
+                "vocab": tokenizer.vocab_dict(),
                 "max_len": args.max_len,
                 "d_model": args.d_model,
                 "n_encoder_blocks": args.n_encoder_blocks,
@@ -977,6 +1043,9 @@ def main():
                     "warmup_pct": args.warmup_pct,
                     "n_encoder_blocks": args.n_encoder_blocks,
                     "seed": args.seed,
+                    "loss_fn": args.loss_fn,
+                    "task_loss_weights": task_loss_weights,
+                    "vocab_file": vocab_file,
                 }
             }
             if scheduler is not None:
@@ -998,6 +1067,8 @@ def main():
             "best_val_metric": best_val_metric,
             "property_configs": property_configs,
             "vocab_size": tokenizer.vocab_size,
+            "mode": args.mode,
+            "vocab": tokenizer.vocab_dict(),
             "max_len": args.max_len,
             "d_model": args.d_model,
             "n_encoder_blocks": args.n_encoder_blocks,
@@ -1013,6 +1084,9 @@ def main():
                 "warmup_pct": args.warmup_pct,
                 "n_encoder_blocks": args.n_encoder_blocks,
                 "seed": args.seed,
+                "loss_fn": args.loss_fn,
+                "task_loss_weights": task_loss_weights,
+                "vocab_file": vocab_file,
             }
         }
         if scheduler is not None:

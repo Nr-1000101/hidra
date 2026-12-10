@@ -3377,5 +3377,85 @@ class TestVariableLengthIntegration(unittest.TestCase):
         shutil.rmtree(self.temp_dir)
 
 
+class TestSmilesGrammarAndVocabularies(unittest.TestCase):
+    """SMILES tokens that were <unk> in v1 training ('#', '/', '\\', 'I', ring closures > 8) are covered now."""
+
+    def setUp(self):
+        from tokenizers import find_data_file
+        try:
+            self.v1 = SmilesTokenizer(find_data_file("smiles_vocab.json"))
+            self.fe = SmilesTokenizer(find_data_file("smiles_vocab_fe.json"))
+        except FileNotFoundError:
+            self.skipTest("mol3d_data vocabularies not found")
+
+    def test_tokens_join_back_to_input(self):
+        for s in ["C#CC/C=C/C\\Cl", "IC1=CC=CC=C1", "C%10CC%10", "CSc1ccccc1", "[C@@H](N)(O)Br", "C.C", "C Q"]:
+            self.assertEqual("".join(self.fe.tokenize(s)), s)
+
+    def test_two_letter_elements_only_cl_br(self):
+        # aromatic "Sc" must not become scandium
+        self.assertEqual(self.fe.tokenize("CSc1"), ["C", "S", "c", "1"])
+        self.assertEqual(self.fe.tokenize("CClBr"), ["C", "Cl", "Br"])
+
+    def test_new_vocabulary_covers_v1_gaps(self):
+        s = "C#CC1=CC=C(I)C=C1/C=C/C\\C1CC2CC3CC4CC5CC6CC7CC8CC9CC%10CC%10C9C8C7C6C5C4C3C2C1"
+        self.assertEqual(self.fe.unknown_tokens(s), [])
+        self.assertTrue({"#", "/", "\\", "I", "9", "%10"} <= set(self.v1.unknown_tokens(s)))
+
+    def test_unknown_characters_are_counted_not_dropped(self):
+        ids = self.fe.encode("C~Q", add_special=False)
+        self.assertEqual(len(ids), 3)
+        self.assertEqual(ids[2], self.fe.unk_id)
+
+    def test_new_vocabulary_extends_v1_ids(self):
+        self.assertEqual(self.fe.tokens[:self.v1.vocab_size], self.v1.tokens)
+
+    def test_vocab_round_trip_through_checkpoint_dict(self):
+        from tokenizers import tokenizer_for
+        tok = tokenizer_for("smiles", self.fe.vocab_dict())
+        self.assertEqual(tok.encode("C#N"), self.fe.encode("C#N"))
+
+    def test_vocab_file_for_size(self):
+        from tokenizers import vocab_file_for_size
+        self.assertTrue(vocab_file_for_size("smiles", 166).endswith("smiles_vocab.json"))
+
+
+class TestTaskLossWeightCalibration(unittest.TestCase):
+    """--task_loss_weights auto: every task's reference loss times its weight is 1."""
+
+    def _loader(self, n=256, seed=0):
+        g = torch.Generator().manual_seed(seed)
+        batches = []
+        for _ in range(n // 32):
+            lens = torch.randint(0, 4, (32,), generator=g)
+            width = max(1, int(lens.max()))
+            mask = (torch.arange(width).unsqueeze(0) < lens.unsqueeze(1)).float()
+            batches.append((None, None, {
+                "cls": torch.randint(0, 3, (32,), generator=g),
+                "planar": torch.rand(32, width, generator=g) * 0.02 * mask,
+                "planar_mask": mask,
+            }))
+        return batches
+
+    def test_weighted_reference_losses_are_one(self):
+        from training import calibrate_task_loss_weights, property_loss, build_loss_functions
+        configs = [{"name": "cls", "task": "classification", "num_classes": 3},
+                   {"name": "planar", "task": "sequence_regression"}]
+        weights, refs = calibrate_task_loss_weights(self._loader(), configs, torch.device("cpu"))
+        for name in ("cls", "planar"):
+            self.assertAlmostEqual(weights[name] * refs[name], 1.0, places=6)
+        # classification reference ~ entropy of a uniform 3-class label (log 3); regression ~ variance of U(0, 0.02)
+        self.assertAlmostEqual(refs["cls"], np.log(3), delta=0.05)
+        self.assertAlmostEqual(refs["planar"], 0.02 ** 2 / 12, delta=1e-5)
+        self.assertGreater(weights["planar"] / weights["cls"], 1000)
+
+    def test_no_valid_targets_keeps_weight_one(self):
+        from training import calibrate_task_loss_weights
+        loader = [(None, None, {"planar": torch.zeros(4, 1), "planar_mask": torch.zeros(4, 1)})]
+        weights, _ = calibrate_task_loss_weights(loader, [{"name": "planar", "task": "sequence_regression"}],
+                                                 torch.device("cpu"))
+        self.assertEqual(weights["planar"], 1.0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

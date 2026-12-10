@@ -1,19 +1,20 @@
 #!/usr/bin/env python
 """Predict the feature encoder's properties for molecules (all property kinds, SMILES and SELFIES models).
 
-Works around three limitations of feature_encoder/inference.py: it stops on the per-ring sequence-regression
-properties (planar_fit_error, ring_plane_angles); it does not normalise the input (the vocabularies have no aromatic
-tokens); and it cannot load a SELFIES model (the checkpoints do not store their input mode). Run from the folder that
+Works around two limitations of feature_encoder/inference.py: it stops on the per-ring sequence-regression
+properties (planar_fit_error, ring_plane_angles), and it does not normalise the input (the vocabularies have no
+aromatic tokens). Run from the folder that
 holds mol3d_data/ (vocabularies and label_specs.json), i.e. the repository root:
 
     python feature_encoder/predict_properties.py --model all7props_smiles_8blocks.pt --smiles "c1ccccc1O" "CC(=O)O"
     python feature_encoder/predict_properties.py --model all7props_selfies_8blocks.pt --smiles "c1ccccc1O"
     python feature_encoder/predict_properties.py --model all7props_selfies_8blocks.pt --selfies "[C][C][O]"
 
-The model's mode is read from its vocabulary size (166: SMILES, 109: SELFIES); `--mode` overrides it. SMILES input is
-rewritten in the training form of the model: canonical, kekulized, isomeric SMILES for a SMILES model; for a SELFIES
-model, SELFIES encoded from the canonical, kekulized SMILES without stereochemistry (dataset/scripts/data_mine.ipynb),
-under the project's SELFIES constraints.
+The model's mode and vocabulary are read from the checkpoint; for the released checkpoints, which do not store them,
+from the vocabulary size (166: SMILES, 109: SELFIES); `--mode` overrides the mode. SMILES input is rewritten in the
+training form of the model: canonical, kekulized, isomeric SMILES for a SMILES model; for a SELFIES model, SELFIES
+encoded from the canonical, kekulized SMILES (without stereochemistry for the released v1-vocabulary model, as in
+dataset/scripts/data_mine.ipynb), under the project's SELFIES constraints.
 
 Python use:
     from predict_properties import load_predictor, predict
@@ -33,7 +34,7 @@ from rdkit import Chem
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from inference import MolecularPropertyPredictor  # noqa: E402
-from tokenizers import SelfiesTokenizer, SmilesTokenizer  # noqa: E402
+from tokenizers import tokenizer_for, vocab_file_for_size  # noqa: E402
 
 
 def apply_selfies_constraints() -> bool:
@@ -67,15 +68,17 @@ def training_smiles(smiles: str, isomeric: bool = True) -> str:
     return Chem.MolToSmiles(mol, kekuleSmiles=True, canonical=True, isomericSmiles=isomeric)
 
 
-def training_selfies(smiles: str) -> str:
-    """SELFIES as in the feature encoder's training data: encoded from the canonical kekulized non-stereo SMILES."""
-    return sf.encoder(training_smiles(smiles, isomeric=False))
+def training_selfies(smiles: str, isomeric: bool = False) -> str:
+    """SELFIES as in the feature encoder's training data: encoded from the canonical kekulized SMILES, without
+    stereochemistry for the v1 vocabulary (released model), with it for later vocabularies."""
+    return sf.encoder(training_smiles(smiles, isomeric=isomeric))
 
 
 def load_predictor(model_path: str, device: str = "cpu", mode: str = None) -> MolecularPropertyPredictor:
     """Load a checkpoint written by feature_encoder/transformer.py.
 
     `mode`: "smiles" or "selfies"; default: from the checkpoint, else from its vocabulary size (166 / 109).
+    The vocabulary is the one stored in the checkpoint; older checkpoints get the mol3d_data/ file of their size.
     """
     predictor = MolecularPropertyPredictor(model_path, device=device)   # builds the network from the checkpoint
     mode = mode or predictor.checkpoint.get("mode") or VOCAB_SIZE_TO_MODE.get(predictor.vocab_size)
@@ -83,11 +86,11 @@ def load_predictor(model_path: str, device: str = "cpu", mode: str = None) -> Mo
         raise ValueError(f"cannot tell the input mode of {model_path} (vocabulary size {predictor.vocab_size}); "
                          "pass mode='smiles' or 'selfies'")
     predictor.mode = mode
-    tokenizer_class = SmilesTokenizer if mode == "smiles" else SelfiesTokenizer
-    predictor.tokenizer = tokenizer_class(f"mol3d_data/{mode}_vocab.json")
+    # the vocabulary stored in the checkpoint (models trained since 2026-12), else the mol3d_data/ file of its size
+    vocab = predictor.checkpoint.get("vocab") or vocab_file_for_size(mode, predictor.vocab_size)
+    predictor.tokenizer = tokenizer_for(mode, vocab)
     if predictor.tokenizer.vocab_size != predictor.vocab_size:
-        raise ValueError(f"mol3d_data/{mode}_vocab.json has {predictor.tokenizer.vocab_size} tokens, the model "
-                         f"{predictor.vocab_size}: use the v1 vocabulary the model was trained with")
+        raise ValueError(f"the vocabulary has {predictor.tokenizer.vocab_size} tokens, the model {predictor.vocab_size}")
     return predictor
 
 
@@ -117,7 +120,8 @@ def predict(predictor: MolecularPropertyPredictor, strings, input_mode: str = "s
         if input_mode == "selfies" or not normalise:
             string = s
         else:
-            string = training_smiles(s) if predictor.mode == "smiles" else training_selfies(s)
+            string = (training_smiles(s) if predictor.mode == "smiles"
+                      else training_selfies(s, isomeric=predictor.vocab_size != 109))
         ids = predictor.tokenizer.encode(string, add_special=True)[: predictor.max_len]
         n_unknown = sum(i == unk_id for i in ids)
         ids = ids + [pad_id] * (predictor.max_len - len(ids))
