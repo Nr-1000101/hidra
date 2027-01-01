@@ -32,11 +32,6 @@ Each zip holds three row-aligned HDF5 files for part k = 1 … 4 (998 986, 999 5
 
 Attribute `isomers`: JSON, SMILES → row indices.
 
-**`mol3d_mil<k>_split.h5`:** `split`, 0 train (3 130 841 rows), 1 validation (396 319), 2 test (370 737); 80/10/10 by
-Bemis-Murcko scaffold hash. Use these files to compare with the published results: recomputing the split from this dataset
-alone gives another test set, because the scaffolds were counted together with other datasets. Preprocessing for the
-encoder-decoder drops 746 rows, nearly all of them not repairable (`hydrogen_repair` −1).
-
 **`mol3d_feat_mil<k>.h5`: labels**
 
 | column | content |
@@ -58,13 +53,6 @@ encoder-decoder drops 746 rows, nearly all of them not repairable (`hydrogen_rep
 
 The feature encoder code reads columns named `smiles` and `selfies`. To retrain the released models, copy the `_original`
 columns over those names first.
-
-## String repair
-
-In October 2026 the strings were corrected. The source SDF files carry no formal charges, so RDKit had added hydrogens that are not in
-the geometry (3.6 % of rows) or written closed-shell molecules as radicals. The repair changed the SMILES of 389 600
-rows; atoms, coordinates, labels and row order are unchanged. `smiles` and `selfies` now describe exactly
-the atoms of the geometry wherever a repair was possible. Code: `../external_data/repair_hydrogens.py`.
 
 ## Overview
 
