@@ -2,7 +2,7 @@
 # coding: utf-8
 
 """
-HIDRA: HIerarchical DFT accuracy transformer model to Reconstruct Atomic geometry
+HIDRA-GEN: High-fidelity Inference of Descriptors, Rotamers and Atomic GEometries from Notation
 
 Main training script for molecular property prediction from SMILES/SELFIES sequences.
 
@@ -1105,7 +1105,7 @@ def main():
             print(f"  -> Saved best model to {model_path} ({best_metric_name}: {current_val_metric:.4f})")
 
         # Save periodic checkpoint (last_checkpoint.pt) after every epoch
-        # Allows resuming from exact point if job terminates early (e.g., 24h SLURM limit)
+        # Allows resuming from exact point if job terminates early (e.g., a cluster's time limit)
         last_checkpoint = {
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),

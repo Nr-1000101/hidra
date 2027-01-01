@@ -1,4 +1,4 @@
-"""Shared building blocks for converting external 3D datasets into HIDRA molecule files.
+"""Shared building blocks for converting external 3D datasets into HIDRA-GEN molecule files.
 
 A converted file has the same core layout as `mol3d_data/mol3d_mil*.h5`, so
 `internal_coords_encoder_decoder/preprocess.py` reads it unchanged, plus a `metadata/` group

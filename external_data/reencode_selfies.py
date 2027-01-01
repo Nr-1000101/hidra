@@ -15,7 +15,7 @@ Re-running is safe: the old column is kept once and `selfies` / `selfies_status`
 fails parsing there, so it is skipped and counted).
 
 Usage:
-    python reencode_selfies.py ../mol3d_data/mol3d_mil1.h5 ... /scratch/.../external/geom_drugs.h5 --n_workers 64
+    python reencode_selfies.py ../mol3d_data/mol3d_mil1.h5 ... converted/geom_drugs.h5 --n_workers 64
 """
 from __future__ import annotations
 

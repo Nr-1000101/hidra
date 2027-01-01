@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Convert GEOM (CREST / GFN2-xTB conformer ensembles) into a HIDRA molecule file.
+"""Convert GEOM (CREST / GFN2-xTB conformer ensembles) into a HIDRA-GEN molecule file.
 
 Input: `rdkit_folder.tar.gz` from https://doi.org/10.7910/DVN/JNGTDF, either streamed directly
 (--tar; no extraction, so ~440k small files never land on Lustre) or untarred (--rdkit_folder:
@@ -17,8 +17,8 @@ Per molecule:
      One medium: "vacuum".
 
 Output layout: see common.py. Usage:
-    python convert_geom.py --tar /scratch/<id>/hidra/external_raw/geom/rdkit_folder.tar.gz --subset drugs \
-        --output /scratch/<id>/hidra/external/geom_drugs.h5
+    python convert_geom.py --tar raw/geom/rdkit_folder.tar.gz --subset drugs \
+        --output converted/geom_drugs.h5
 """
 
 from __future__ import annotations

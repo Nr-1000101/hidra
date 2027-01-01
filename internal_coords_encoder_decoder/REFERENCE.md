@@ -25,7 +25,6 @@ represent several valid dihedrals, and can be sampled for conformers (DESIGN §9
 |---|---|
 | introduction, model, tutorial | [README.md](README.md) |
 | why it is built this way, data format, sizing | [DESIGN.md](DESIGN.md) |
-| running on LUMI (setup, jobs, troubleshooting) | [../lumi/README.md](../lumi/README.md) |
 
 ## Files
 
@@ -43,19 +42,19 @@ represent several valid dihedrals, and can be sampled for conformers (DESIGN §9
 | `output_heads.py` | output heads: distributional (Gaussian r/θ + von Mises mixture φ: the `train.py` default; or binned φ) or regression, data-dependent init |
 | `distributions.py` | pure tensor functions: von Mises (mixture) / Gaussian densities, binned φ, sampling, grid modes, HPD levels |
 | `losses.py` | masked losses per head (scaled MSE, β-NLL, NLL, smoothed cross-entropy), MAE / NLL / calibration metrics |
-| `training.py` | `Trainer`: AdamW, warmup+cosine, bf16, DDP (torchrun or srun), checkpoints, early stopping, AR evaluation |
+| `training.py` | `Trainer`: AdamW, warmup+cosine, bf16, DDP (torchrun, or srun with one task per GPU), checkpoints, early stopping, AR evaluation |
 | `train.py` · `inference.py` | training CLI · inference CLI/API (strings → Z-matrix → xyz/sdf/json; `--start`: checked DFT starting geometries) |
 | `structure_checks.py` | is a 3D geometry the string's molecule (bonds from distances, specified stereo); ETKDG+MMFF and MMFF repair (RDKit only;) |
 | `thermal.py` · `forcefields/` | classical harmonic thermal noise at T kelvin around decoded structures (OpenFF Sage 2.3.0 stiffness, `--temperature_k`) · its calibration CLI against the Hessian QM9 DFT Hessians · the vendored force-field file |
 | `selection.py` | reference-free choice among the point decoding and the samples (study S, E23): clash / ring-closure / consensus features, rules `consensus` and `gate_consensus`; `gate_consensus_order` ranks `--start`'s candidates |
 | `evaluate.py` | `generate` (checkpoint, EMA or raw weights → npz), `score`: generated Z-matrices (npz) → symmetric heavy-atom RMSD (point, best-of-1/8/32) and clash fractions vs the reference geometry, `compare`: paired differences of two scores |
-| `rl.py` · `rl.sh` | reinforcement fine-tune on the model's own samples (valid first, then low GFN2 energy; GRPO-style), its LUMI job |
-| `preprocess.sh` · `train.sh` | LUMI job scripts: LUMI-C preprocessing · LUMI-G training (8 GCDs); environment in `../lumi/` |
+| `rl.py` · `rl.sh` | reinforcement fine-tune on the model's own samples (valid first, then low GFN2 energy; GRPO-style) · its shell wrapper |
+| `preprocess.sh` · `train.sh` | shell wrappers: preprocessing of all files · training on all visible GPUs |
 
 ## Quick start (local, CPU or one GPU)
 
 ```bash
-pip install torch numpy h5py rdkit selfies          # on LUMI: bash ../lumi/setup.sh instead
+pip install torch numpy h5py rdkit selfies
 cd internal_coords_encoder_decoder
 python train.py --data_files ic/mol3d_sample_2k_smiles_internal_coords.h5 --vocab_file ../mol3d_data/smiles_vocab_v2.json \
     --output_dir results/toy --epochs 20 --batch_size 32 --d_model 128 --n_encoder_layers 3 --n_decoder_layers 3 \
@@ -68,8 +67,8 @@ unchanged on NVIDIA (CUDA) and AMD (ROCm) PyTorch builds.
 
 ## Preprocess
 
-- Full data: `sbatch preprocess.sh` on LUMI-C, or `python preprocess.py --mol_files ../mol3d_data/mol3d_mil{1,2,3,4}.h5 --output_dir ic --mode smiles --n_workers <cores-1>`.
-- `--atom_order string|dfs|bfs` (default `string`; LUMI: `ATOM_ORDER=dfs sbatch preprocess.sh`): heavy-atom placement order, string order, longest chain first, or breadth-first; hydrogens always follow all heavy atoms (DESIGN §2).
+- Full data: `bash preprocess.sh`, or `python preprocess.py --mol_files ../mol3d_data/mol3d_mil{1,2,3,4}.h5 --output_dir ic --mode smiles --n_workers <cores-1>`.
+- `--atom_order string|dfs|bfs` (default `string`; `ATOM_ORDER=dfs bash preprocess.sh`): heavy-atom placement order, string order, longest chain first, or breadth-first; hydrogens always follow all heavy atoms (DESIGN §2).
 - Output: `ic/<name>_<mode>[_<order>]_internal_coords.h5` (layout in DESIGN §5; no suffix for the string order) and `ic/statistics_<mode>[_<order>].json`.
 - Expect: ~100 % mapped; `r` 0.9–2.4 Å (every `ref1` bonded); molecules whose hydrogens differ from the string are dropped (after the 2026-10-07 string repair: 718 of 3.9 M mol3d rows, DESIGN §10); ≲ 0.1 % stereo inconsistencies. ~250 molecules/s per core.
 - `--mode selfies` takes the atoms from the (isomeric) SELFIES string; its string order can differ from the SMILES order.
@@ -79,11 +78,11 @@ unchanged on NVIDIA (CUDA) and AMD (ROCm) PyTorch builds.
 | launch | command |
 |---|---|
 | local / one GPU | `python train.py --data_files ... --vocab_file ...` |
-| LUMI-G, one node, 8 GCDs | `sbatch train.sh` (srun, one task per GCD; `EPOCHS` default 350 and the default recipe, R0 noise + randomized SMILES p 0.5; a 350-epoch run is a chain of 24 h links, see ../lumi/README.md) |
+| full run, all visible GPUs | `bash train.sh` (torchrun; `EPOCHS` default 350 and the default recipe, R0 noise + randomized SMILES p 0.5) |
 | any node, all GPUs visible | `torchrun --nproc_per_node <n> train.py ...` |
-| resume | same command + `--resume_from results/<run>/last_checkpoint.pt` (LUMI: `RUN_NAME=<run> sbatch train.sh` continues an existing run automatically): every model, loss, train and data field must match the checkpoint (only `--max_hours`, `--num_workers`, `--log_every`, `--compile`, `--ema_decay`, `--snapshot_every` may change; checked); the run's own `--init_from` may be repeated. Multi-day chains: `../lumi/README.md` |
+| resume | same command + `--resume_from results/<run>/last_checkpoint.pt` (`RUN_NAME=<run> bash train.sh` continues an existing run automatically): every model, loss, train and data field must match the checkpoint (only `--max_hours`, `--num_workers`, `--log_every`, `--compile`, `--ema_decay`, `--snapshot_every` may change; checked); the run's own `--init_from` may be repeated |
 | fine-tune (warm start) | same model flags + `--init_from results/<run>/last_checkpoint.pt [--init_weights raw\|ema]`: copies one weight set, fresh optimizer / LR schedule / epochs; prints the model fields that differ from the checkpoint (structural differences fail) |
-| time-limited job | `--max_hours 23.5` (LUMI: `MAX_HOURS=23.5 sbatch -t 24:00:00 train.sh`): stops cleanly before an epoch would overrun; resume to continue the same LR schedule |
+| time-limited job | `--max_hours 23.5` (`MAX_HOURS=23.5 bash train.sh`): stops cleanly before an epoch would overrun; resume to continue the same LR schedule |
 
 | option | default | meaning |
 |---|---|---|
@@ -136,7 +135,7 @@ minimum is a noise pick (round 24: `randsmiles_05_e350` minimum 0.678 Å at epoc
 the last state; a long run that may overfit is read at the `--snapshot_every` snapshot with the lowest validation loss
 (study X, EXPERIMENTS.md), never at a test-set minimum), `best_model.pt` (lowest teacher-forced val loss; only in runs without generation metrics, i.e.
 `--generate_eval_molecules 0 --sample_eval_molecules 0`, since 2026-10-13; runs before have both; for a `RECIPE=sota_candidate` run
-such as hidra1_0 the measured model is the study X state, the last checkpoint or the `snapshot_epoch<N>.pt` it names, not
+such as ground_state_base the measured model is the study X state, the last checkpoint or the `snapshot_epoch<N>.pt` it names, not
 necessarily `best_model.pt`),
 `last_checkpoint.pt` (resume), `checkpoint_epoch<N>.pt` (the state at which a `--max_hours` job stopped: one per
 job of a chain, for branching), `config.json` (the run's configs; on resume also `resumes`, one entry per later job). Per epoch the log has the teacher-forced loss and the
@@ -150,7 +149,7 @@ single decoding can pick a valid but different conformer.
 ## Fine-tune on conformer ensembles
 
 GEOM, ConfSolv and Hessian QM9 (`ic/external/`, `../external_data/`) with a medium / source condition, warm-started
-from a pretraining checkpoint; design and metrics in `DESIGN_finetuning.md` (§6: the LUMI command, `EXTERNAL=1`).
+from a pretraining checkpoint; design and metrics in `DESIGN_finetuning.md` (§6: the command, `EXTERNAL=1`).
 
 ```bash
 python train.py --data_files ic/mol3d_mil*_smiles_internal_coords.h5 ic/external/*_smiles_internal_coords.h5 \
@@ -165,13 +164,13 @@ python inference.py --checkpoint results/<finetune run>/last_checkpoint.pt --str
 A trained binned-φ model samples conformers of training molecules; valid ones (`structure_checks` topology / stereo, ring
 closure and limits calibrated on DFT references) are rewarded above invalid ones, lower GFN2-xTB energies above higher
 ones; policy gradient on the sampled φ bins + KL to the initial model + the supervised loss as an anchor (module docstring).
-Needs tblite (installed by `lumi/setup.sh`), one GCD + 28 cores per job; a run directory with `last_checkpoint.pt` is
+Needs tblite (`pip install tblite==0.7.0`), one GPU and about 28 CPU cores; a run directory with `last_checkpoint.pt` is
 continued.
 
 ```bash
-../scripts/py.sh internal_coords_encoder_decoder rl.py calibrate --data_files ic/mol3d_mil{1,2,3,4}_smiles_internal_coords.h5 \
-    --n 10000 --workers 16 --output results/rl_run/limits.json          # login node: GeometryLimits from DFT references
-RUN_NAME=rl_run sbatch rl.sh         # 24 h; the same command again continues it
+python rl.py calibrate --data_files ic/mol3d_mil{1,2,3,4}_smiles_internal_coords.h5 \
+    --n 10000 --workers 16 --output results/rl_run/limits.json          # CPU, minutes: GeometryLimits from DFT references
+RUN_NAME=rl_run bash rl.sh           # 23.5 h; the same command again continues it
 RUN_NAME=rl_run_v2 EXTRA_ARGS="--energy gfn2_mmff --reward_tau_kcal 1.0 --advantage_std_floor 0.1" ...
 ```
 
@@ -179,16 +178,16 @@ Problem-enriched pool (2026-11-11): `rl.py pool_file` writes one lowest-energy c
 converted conformer sets (`ic/external/rl_pool_train_smiles_internal_coords.h5`); `--pool_files` appends it after the
 data files as pool molecules only (the anchor, the split and the held-out evaluation stay on the data files);
 `--pool_mode enriched` takes every training molecule of the ENRICHED_SHARES groups plus `--background` others, drawn at
-those shares; `rl.py pool` builds `pool.npz` on the login node. Pass the same `--pool_files` on every job of the run.
+those shares; `rl.py pool` builds `pool.npz` without a GPU. Pass the same `--pool_files` every time the run is started.
 `pool.npz` records what it was built from (files, pool options, seed) and a run refuses a stored pool built from other
 inputs (round 32).
 
 ```bash
-../scripts/py.sh internal_coords_encoder_decoder rl.py pool_file --files ic/external/{geom_drugs,confsolv,geom_qm9,hessian_qm9}_smiles_internal_coords.h5 \
+python rl.py pool_file --files ic/external/{geom_drugs,confsolv,geom_qm9,hessian_qm9}_smiles_internal_coords.h5 \
     --output ic/external/rl_pool_train_smiles_internal_coords.h5
-../scripts/py.sh internal_coords_encoder_decoder rl.py pool --checkpoint results/hidra1_0/best_model.pt \
+python rl.py pool --checkpoint results/ground_state_base/best_model.pt \
     --data_files ic/mol3d_mil{1,2,3,4}_smiles_internal_coords.h5 --pool_files ic/external/rl_pool_train_smiles_internal_coords.h5 \
-    --pool_mode enriched --limits results/rl_hidra1/limits.json --output_dir results/rl_pool_enriched --workers 16
+    --pool_mode enriched --limits results/ground_state_rl/limits.json --output_dir results/rl_pool_enriched --workers 16
 ```
 
 Outputs in `results/<run>/`: `rl_log.jsonl` (every step; held-out evaluation every 1 000 steps), `best_model.pt` (best

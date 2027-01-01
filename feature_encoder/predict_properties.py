@@ -6,9 +6,9 @@ properties (planar_fit_error, ring_plane_angles), and it does not normalise the 
 aromatic tokens). Run from the folder that
 holds mol3d_data/ (vocabularies and label_specs.json), i.e. the repository root:
 
-    python feature_encoder/predict_properties.py --model all7props_smiles_8blocks.pt --smiles "c1ccccc1O" "CC(=O)O"
-    python feature_encoder/predict_properties.py --model all7props_selfies_8blocks.pt --smiles "c1ccccc1O"
-    python feature_encoder/predict_properties.py --model all7props_selfies_8blocks.pt --selfies "[C][C][O]"
+    python feature_encoder/predict_properties.py --model hidragen_all7props_smiles_8blocks.pt --smiles "c1ccccc1O" "CC(=O)O"
+    python feature_encoder/predict_properties.py --model hidragen_all7props_selfies_8blocks.pt --smiles "c1ccccc1O"
+    python feature_encoder/predict_properties.py --model hidragen_all7props_selfies_8blocks.pt --selfies "[C][C][O]"
 
 The model's mode and vocabulary are read from the checkpoint; for the released checkpoints, which do not store them,
 from the vocabulary size (166: SMILES, 109: SELFIES); `--mode` overrides the mode. SMILES input is rewritten in the
@@ -18,7 +18,7 @@ dataset/scripts/data_mine.ipynb), under the project's SELFIES constraints.
 
 Python use:
     from predict_properties import load_predictor, predict
-    predictor = load_predictor("all7props_smiles_8blocks.pt")
+    predictor = load_predictor("hidragen_all7props_smiles_8blocks.pt")
     rows = predict(predictor, ["c1ccccc1O"])                 # SMILES input
     rows = predict(predictor, ["[C][C][O]"], input_mode="selfies")
 """

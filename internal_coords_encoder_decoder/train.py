@@ -7,7 +7,7 @@ Examples:
         --vocab_file ../mol3d_data/smiles_vocab_v2.json --epochs 3 --batch_size 16 \\
         --d_model 128 --n_encoder_layers 2 --n_decoder_layers 2 --output_dir results/toy
 
-    # one node, several GPUs (torchrun; on LUMI prefer srun with one task per GCD, see train.sh)
+    # one node, several GPUs (or: train.sh)
     torchrun --nproc_per_node 8 train.py --data_files ic/*_smiles_internal_coords.h5 \\
         --vocab_file ../mol3d_data/smiles_vocab_v2.json --output_dir results/full
 

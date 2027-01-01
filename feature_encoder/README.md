@@ -1,4 +1,4 @@
-# HIDRA feature encoder: geometry properties from a molecular string
+# HIDRA-GEN feature encoder: geometry properties from a molecular string
 
 An encoder-only transformer that reads a SMILES or SELFIES string and predicts properties of the molecule's DFT
 geometry, without computing a 3D structure. Prediction heads can attach to different encoder blocks (hierarchical
@@ -35,8 +35,8 @@ multi-task learning), with optional cross-attention feedback from earlier predic
 
   | file | input | vocabulary | trained epochs |
   |---|---|---|---|
-  | `all7props_smiles_8blocks.pt` | kekulized isomeric SMILES | first 166 tokens of `smiles_vocab.json` | 99 |
-  | `all7props_selfies_8blocks.pt` | SELFIES without stereochemistry | `selfies_vocab.json` (109) | 100 |
+  | `hidragen_all7props_smiles_8blocks.pt` | kekulized isomeric SMILES | first 166 tokens of `smiles_vocab.json` | 99 |
+  | `hidragen_all7props_selfies_8blocks.pt` | SELFIES without stereochemistry | `selfies_vocab.json` (109) | 100 |
 
   Each file (338 MB) also holds the optimizer state, so training can be resumed from it.
 
@@ -45,11 +45,11 @@ multi-task learning), with optional cross-attention feedback from earlier predic
 | | original environment | tested CPU install (2026-12-03) |
 |---|---|---|
 | Python | 3.12.3 | 3.11.7 |
-| torch | 2.10.0+rocm7.0 (LUMI AI Factory container) | 2.10.0+cpu (PyPI) |
+| torch | 2.10.0+rocm7.0 | 2.10.0+cpu (PyPI) |
 | numpy · h5py · selfies · scikit-learn | 2.3.5 · 3.16.0 · 2.2.0 · 1.9.0 | 2.3.5 · 3.16.0 · 2.2.0 · 1.9.1 |
 | rdkit (input normalisation only) | 2026.3.6 | 2026.3.6 |
 
-Full package lists: `../environment/`. Pinned set: `requirements-tested.txt`. The test suite passes on the tested install.
+Full package list of the tested install: `../environment/`. Pinned set: `requirements-tested.txt`. The test suite passes on the tested install.
 
 **Compatibility notes**
 - **torch ≥ 2.6** loads with `weights_only=True` by default, which cannot read the checkpoint's pickled `LabelEncoder`.
@@ -79,7 +79,7 @@ Check that the weights match the vocabulary. `vocab_size` 166 means a SMILES mod
 
 ```python
 import torch
-ck = torch.load("all7props_smiles_8blocks.pt", map_location="cpu", weights_only=False)
+ck = torch.load("hidragen_all7props_smiles_8blocks.pt", map_location="cpu", weights_only=False)
 print(ck["vocab_size"], ck["d_model"], ck["n_encoder_blocks"], [p["name"] for p in ck["property_configs"]])
 ```
 
@@ -117,16 +117,16 @@ JSON and works with both models. It tells them apart by their vocabulary size (1
 overrides that.
 
 ```bash
-python feature_encoder/predict_properties.py --model all7props_smiles_8blocks.pt --smiles "c1ccc2ccccc2c1" "C[C@H](N)C(=O)O" --json predictions.json
-python feature_encoder/predict_properties.py --model all7props_smiles_8blocks.pt --input_file molecules.txt --json predictions.json
-python feature_encoder/predict_properties.py --model all7props_selfies_8blocks.pt --smiles "c1ccc2ccccc2c1"      # SMILES in, converted
-python feature_encoder/predict_properties.py --model all7props_selfies_8blocks.pt --selfies "[C][C][O]"           # SELFIES used as given
+python feature_encoder/predict_properties.py --model hidragen_all7props_smiles_8blocks.pt --smiles "c1ccc2ccccc2c1" "C[C@H](N)C(=O)O" --json predictions.json
+python feature_encoder/predict_properties.py --model hidragen_all7props_smiles_8blocks.pt --input_file molecules.txt --json predictions.json
+python feature_encoder/predict_properties.py --model hidragen_all7props_selfies_8blocks.pt --smiles "c1ccc2ccccc2c1"      # SMILES in, converted
+python feature_encoder/predict_properties.py --model hidragen_all7props_selfies_8blocks.pt --selfies "[C][C][O]"           # SELFIES used as given
 ```
 
 ```python
 import sys; sys.path.insert(0, "feature_encoder")        # from the repository root
 from predict_properties import load_predictor, predict
-predictor = load_predictor("all7props_smiles_8blocks.pt")   # or all7props_selfies_8blocks.pt
+predictor = load_predictor("hidragen_all7props_smiles_8blocks.pt")   # or hidragen_all7props_selfies_8blocks.pt
 rows = predict(predictor, ["c1ccc2ccccc2c1"])              # SMILES; SELFIES: predict(..., input_mode="selfies")
 rows[0]["point_group"]["label"], rows[0]["point_group"]["probabilities"]
 rows[0]["planar_fit_error"]       # Å, one value per ring

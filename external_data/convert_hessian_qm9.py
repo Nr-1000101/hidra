@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """Convert Hessian QM9 (QM9 molecules re-optimised in vacuum, water, THF and toluene) into a
-HIDRA molecule file with one row per molecule and medium.
+HIDRA-GEN molecule file with one row per molecule and medium.
 
 Input (figshare 26363959): Hugging Face `save_to_disk` folders, one per medium, holding Arrow IPC
 stream files with the fields label (QM9 id), atomic_numbers, positions (Angstrom, N x 3), energy
@@ -16,7 +16,7 @@ medium its geometry was optimised in. All rows of one label share group_label = 
 pairs the vacuum and solvent geometries of a molecule.
 
 Usage:
-    python convert_hessian_qm9.py --root /scratch/<id>/external_raw/hessian_qm9 --output .../hessian_qm9.h5
+    python convert_hessian_qm9.py --root raw/hessian_qm9 --output converted/hessian_qm9.h5
 """
 
 from __future__ import annotations

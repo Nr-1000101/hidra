@@ -9,7 +9,7 @@ selfies==2.2.0
 # Feature encoder (metrics):
 scikit-learn==1.9.1
 # Converting the conformer data sets (external_data/: ConfSolv tables, Hessian QM9 arrow files);
-# versions of the LUMI environment:
+# versions of the training environment:
 pandas==2.3.3
 pyarrow==25.0.0
 # RL fine-tune only (rl.py, GFN2-xTB energies); not needed for inference:

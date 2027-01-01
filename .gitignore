@@ -18,6 +18,10 @@ changes_log.md
 !**/requirements*.txt
 !environment/*.txt
 
+# External data sets: downloads and converted files
+external_data/raw/
+external_data/converted/
+
 # Training outputs and weights
 results/
 *.pt

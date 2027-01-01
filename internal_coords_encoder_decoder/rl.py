@@ -6,7 +6,7 @@ itself, rewarding the ones that are valid molecules first and low in energy seco
   1. molecules: `molecules_per_step` molecules from a pool of the training split, stratified over chemistry groups
      (`build_pool`: every POOL_TAGS group represented); `priority_fraction` of them drawn in proportion to their learned
      priority (`PriorityPool`), the rest in proportion to GROUP_WEIGHTS (3x macrocycles and >= 3 H-bond donors, 2x one
-     aromatic ring and halogens: the groups whose DFT minima hidra1.0 misses most in the DFT benchmark); or (`--pool_mode
+     aromatic ring and halogens: the groups whose DFT minima hidragen_ground_state_base misses most in the DFT benchmark); or (`--pool_mode
      enriched`, `build_enriched_pool`) every training molecule of those groups, also from `--pool_files` (conformer
      data sets, `write_pool_file`), plus a background, drawn at ENRICHED_SHARES;
   2. rollouts: `samples` conformers per molecule from the current model, without gradients (KV cache, phi sampled at
@@ -54,13 +54,13 @@ with `reward_tau_kcal`, molecules whose valid samples share one energy basin (th
 The raw single point mostly ranks strain within one basin (Spearman vs the GFN2-relaxed
 energy 0.38-0.44; MMFF minimum + single point 0.74-0.82), hence "gfn2_mmff" and `reward_tau_kcal`.
 
-Energies come from the GFN2-xTB of tblite (`pip install tblite`; `lumi/setup.sh` installs it), called here directly
+Energies come from the GFN2-xTB of tblite (`pip install tblite`), called here directly
 (`gfn2_energy`); tblite is imported only when the first energy is computed.
 
 Subcommands:
     calibrate   GeometryLimits from DFT reference geometries of the training split (JSON)
     pool_file   one lowest-energy conformer per training molecule of converted conformer files (h5, for --pool_files)
-    pool        build <output_dir>/pool.npz only (login node; train reuses it if its inputs match)
+    pool        build <output_dir>/pool.npz only (no GPU; train reuses it if its inputs match)
     train       the RL fine-tune
 """
 
@@ -143,7 +143,7 @@ REWARD_REFERENCES = ("group", "best_found")
 EXTRA_TAGS = ("one aromatic ring", "H-bond donors >= 3")
 POOL_TAGS = CHEMISTRY_TAGS + EXTRA_TAGS
 _DONOR = Chem.MolFromSmarts("[OX2H,NX3;!H0]")
-# Sampling weight of a pool molecule (largest over its groups; 1 otherwise): the four categories where hidra1.0's DFT
+# Sampling weight of a pool molecule (largest over its groups; 1 otherwise): the four categories where hidragen_ground_state_base's DFT
 # minima end clearly above ETKDG+MMFF's in study B (mean kcal/mol above the lowest minimum, hidra_start vs etkdg_mmff:
 # macrocycle 12.3 vs 4.2, H-bond donors >= 3 8.5 vs 2.8, one aromatic ring 2.6 vs 1.0, halogen 1.9 vs 0.4; user 2026-11-10).
 GROUP_WEIGHTS = {"macrocycle": 3.0, "H-bond donors >= 3": 3.0, "one aromatic ring": 2.0, "halogen": 2.0}
@@ -1214,7 +1214,7 @@ def parse_args(argv=None):
     f.add_argument("--output", required=True)
     for name in ("pool", "train"):
         s = sub.add_parser(name)
-        s.add_argument("--checkpoint", required=True, help="initial model (e.g. results/hidra1_0/best_model.pt)")
+        s.add_argument("--checkpoint", required=True, help="initial model (e.g. results/ground_state_base/best_model.pt)")
         s.add_argument("--data_files", nargs="+", required=True, help="the initial run's preprocessed files, in its order")
         s.add_argument("--limits", required=True, help="calibrate output (JSON)")
         s.add_argument("--output_dir", required=True)

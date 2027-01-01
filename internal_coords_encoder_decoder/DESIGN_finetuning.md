@@ -3,9 +3,9 @@
 > Labels such as "E25", "study X", "round 24" or "PENDING 4a", and links to `ideas/`, `analysis/`, `EXPERIMENTS.md` or
 > `benchmark_dft/`, refer to the project's research log and analysis tools, which are not part of this repository.
 
-Conditioned fine-tuning of a pretrained model (for example hidra1.0) on conformer ensembles with a medium and source
+Conditioned fine-tuning of a pretrained model (for example hidragen_ground_state_base) on conformer ensembles with a medium and source
 condition (`train.py --condition`). Data: `../external_data/README.md`; distributional heads: `DESIGN.md` §9. The medium
-input is a learned embedding per medium. hidra2.0 does not use this fine-tune; the c200 model it produced is not released.
+input is a learned embedding per medium. hidragen_ground_state_rl does not use this fine-tune; the c200 model it produced is not released.
 
 ## 1. What changes
 
@@ -27,7 +27,7 @@ geometries in 4 media). The model then learns a distribution of conformers per (
 | D3 | the ConfSolv medium labels the ensemble weights; geometries stay gas-phase DFT |
 | D4 | 50 % mol3d / 50 % external per batch, external sources balanced by molecules; revisit after the first fine-tune |
 | D5 | `smiles_vocab_v2` / `selfies_vocab_v2` cover every external string: no vocabulary change, no embedding growth |
-| D6 | the 2026-10-16 fine-tunes started from the pretraining chain's states (`checkpoint_epoch191.pt` / `382.pt` SMILES, `193.pt` / `385.pt` SELFIES; user 2026-10-14 / 16); the next one starts from hidra1.0 (`results/hidra1_0/best_model.pt`, epoch 337; user 2026-11-04, §6) |
+| D6 | the 2026-10-16 fine-tunes started from the pretraining chain's states (`checkpoint_epoch191.pt` / `382.pt` SMILES, `193.pt` / `385.pt` SELFIES; user 2026-10-14 / 16); the next one starts from hidragen_ground_state_base (`results/ground_state_base/best_model.pt`, epoch 337; user 2026-11-04, §6) |
 
 ## 3. Design
 
@@ -53,10 +53,10 @@ the D4 quota (`--external_fraction 0.5`): a fresh random subset of as many mol3d
 spread evenly so every batch holds half and half (±1). External sources are balanced by molecules (each ensemble
 molecule once per epoch, GEOM-drugs does not count 17.6×). Vectorised per file (cumulative weights + `searchsorted`;
 0.07 s per epoch for Hessian QM9 + ConfSolv), seeded by (seed, epoch), each rank takes its stride of the same draw (equal
-lengths). `--ring_oversample k` (round 27; hidra1.0's recipe uses 4): mol3d rows whose largest ring has ≥ 9 atoms enter the
+lengths). `--ring_oversample k` (round 27; hidragen_ground_state_base's recipe uses 4): mol3d rows whose largest ring has ≥ 9 atoms enter the
 mol3d pool k times, and ensemble molecules with such a ring get k independent draws per epoch (large-ring share of rows:
 mol3d 0.36 %, GEOM-drugs 0.22 %, ConfSolv 0.01 %); without it the fine-tune's mol3d half would see ~5× fewer large rings than
-hidra1.0's training did (E21: the 2026-10-16 fine-tune lost +0.10 Å on macrocycles). Weights enter sampling only, not the loss. Items are `(position, medium)`; the dataset turns the medium into
+hidragen_ground_state_base's training did (E21: the 2026-10-16 fine-tune lost +0.10 Å on macrocycles). Weights enter sampling only, not the loss. Items are `(position, medium)`; the dataset turns the medium into
 the model's condition id. A molecule without weight in any medium raises (the converters normalise every molecule). `RaggedInternalCoords.tables` holds the per-file
 metadata (`ConformerTable`: label, source, media, weights, molecule index).
 
@@ -172,7 +172,7 @@ comparisons (PENDING 8b, 2026-10-20). Per-set φ mode count and width are logged
 | 2 | `ConformerGroupSampler` + DDP + D4 quota | done 2026-10-16: frequencies ≈ weights (4 000 draws), deterministic per epoch, ranks disjoint, 2 of 4 per batch |
 | 3 | conditioning vector, `inference.py --medium/--source`, warm start with `conditioning.*` missing | done 2026-10-16: zero-init identity, null condition, strict otherwise |
 | 4 | per-data-set / per-medium metrics, COV / MAT / TV / shift, generation on mol3d | done 2026-10-16: perfect samples give COV 1, MAT 0, TV 0; end-to-end toy fine-tune |
-| 5 | dev-g smoke on mol3d + all external files from the day-1 checkpoint, then the ideas/10 §4 checks | smoke: RUN_LOG 2026-10-16 |
+| 5 | smoke run on mol3d + all external files from the day-1 checkpoint, then the ideas/10 §4 checks | smoke: RUN_LOG 2026-10-16 |
 
 ## 5. Prerequisites outside the training code
 - Split files recomputed from the current strings (2026-10-14, job 22841483).
@@ -188,22 +188,21 @@ prints loss settings that differ from the `--init_from` checkpoint's (a binned c
 start stops on the head fields). Measured (smoke 22885313, von Mises): an epoch is 408 334 ensemble molecules + as many mol3d rows
 (1 595 steps of 512), 204 s (train 129, validate 18, generation 41, ensembles 16).
 
-**From hidra1.0** (user 2026-11-04: 100 epochs first, a longer run later if needed; §3.7 remedy, decision 8a). Same recipe as the
+**From hidragen_ground_state_base** (user 2026-11-04: 100 epochs first, a longer run later if needed; §3.7 remedy, decision 8a). Same recipe as the
 base model, so the binned heads, `--phi_smoothing_deg 1.0`, ring oversampling 4 and snapshots every 10 epochs carry over. Four
 ConfSolv solvents are held out (user 2026-11-05, round 28 creator C1): one per solvent family, each with a close trained
 neighbour (dmf / dma, isopropanol / ethanol, chloroform / dichlormethan, cyclohexan / isooctane), so the run also gives the
 unseen-solvent baseline (null) for the descriptor stage:
 ```bash
 cd internal_coords_encoder_decoder
-RUN_NAME=finetune_hidra1_<date> MODE=smiles RECIPE=sota_candidate EXTERNAL=1 EPOCHS=100 MAX_HOURS=23.5 \
-EXTRA_ARGS="--condition --holdout_media dmf,isopropanol,chloroform,cyclohexan --init_from results/hidra1_0/best_model.pt --lr 1e-4 --warmup_steps 500" \
-  sbatch -t 12:00:00 train.sh
+RUN_NAME=finetune_ground_state_<date> MODE=smiles RECIPE=sota_candidate EXTERNAL=1 EPOCHS=100 MAX_HOURS=23.5 \
+EXTRA_ARGS="--condition --holdout_media dmf,isopropanol,chloroform,cyclohexan --init_from results/ground_state_base/best_model.pt --lr 1e-4 --warmup_steps 500" \
+  bash train.sh
 ```
-A dev-g smoke of the same command with `EPOCHS=1 MAX_HOURS=0.45` (`-p dev-g -t 00:30:00`) comes first: epoch time with the binned
-heads and memory (RUN_LOG). Judging the result: `evaluate.py ensembles` on the snapshots and on hidra1.0 (paired `compare`), and
+A smoke run of the same command with `EPOCHS=1 MAX_HOURS=0.45` comes first: epoch time with the binned
+heads and memory (RUN_LOG). Judging the result: `evaluate.py ensembles` on the snapshots and on hidragen_ground_state_base (paired `compare`), and
 `evaluate.py generate` / `score` / `starts` on T10k and T-macro with `--source mol3d_b3lyp` for forgetting (D-085: the carried-forward
 state is chosen on the test split, not per-epoch metrics; with generation readout off, `best_model.pt` is the lowest unweighted
-validation loss over the four sets). The 2026-10-16 / 17 commands (from the pretraining chain, partial schemes) are in
-`../lumi/RUN_LOG.md` (2026-10-16, 2026-10-17); a job that stops on `MAX_HOURS` is continued by the same command (`RUN_NAME` with
-a `last_checkpoint.pt`; chains: `../lumi/README.md` "Multi-day runs"). Order of the stages (mol3d first) and the joint alternative:
+validation loss over the four sets). A run that stops on
+`MAX_HOURS` is continued by the same command (`RUN_NAME` with a `last_checkpoint.pt`). Order of the stages (mol3d first) and the joint alternative:
 EXPERIMENTS.md study C.

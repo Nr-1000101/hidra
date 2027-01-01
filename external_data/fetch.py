@@ -10,8 +10,8 @@ Layout: <dest>/<dataset>/<file>, extracted content next to it, a `.done` marker 
 Interrupted downloads resume from the partial file (HTTP Range). Re-running skips finished files.
 Standard library only.
 
-Usage (LUMI login node, inside tmux or with nohup; downloads can take hours):
-    python fetch.py --datasets geom confsolv hessian_qm9 --dest /scratch/<id>/hidra/external_raw
+Usage (inside tmux or with nohup; downloads can take hours):
+    python fetch.py --datasets geom confsolv hessian_qm9 --dest raw
     python fetch.py --datasets geom --list      # show files and sizes, download nothing
 """
 

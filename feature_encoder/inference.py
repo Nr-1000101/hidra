@@ -2,7 +2,7 @@
 # coding: utf-8
 
 """
-General-purpose inference script for HIDRA hierarchical transformer models.
+General-purpose inference script for HIDRA-GEN hierarchical transformer models.
 
 Automatically adapts to any model configuration, property set, and label types.
 Supports both SMILES and SELFIES input formats.
@@ -21,7 +21,7 @@ from tokenizers import tokenizer_for, vocab_file_for_size
 
 
 class MolecularPropertyPredictor:
-    """Flexible predictor for molecular properties using trained HIDRA models."""
+    """Flexible predictor for molecular properties using trained HIDRA-GEN models."""
 
     def __init__(self, model_path: str, device: str = "cpu"):
         """Initialize predictor from checkpoint.
@@ -287,7 +287,7 @@ class MolecularPropertyPredictor:
 def main():
     """Main CLI interface."""
     parser = argparse.ArgumentParser(
-        description="Predict molecular properties using HIDRA transformer models",
+        description="Predict molecular properties using HIDRA-GEN transformer models",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:

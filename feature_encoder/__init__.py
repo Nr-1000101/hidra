@@ -1,5 +1,5 @@
 """
-HIDRA Transformer Model Package
+HIDRA-GEN Transformer Model Package
 
 Modular transformer architecture for molecular property prediction from SMILES/SELFIES.
 """

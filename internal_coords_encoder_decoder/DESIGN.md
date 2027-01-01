@@ -159,7 +159,7 @@ RMSD of autoregressively generated geometries.
 
 Why regression is the bottleneck: dihedrals are multimodal (gauche/anti rotamers),
 and any single-valued head trained with a mean-seeking loss predicts the conditional
-mean. On the full data (LUMI job 22488727, 30 epochs) the teacher-forced φ MAE reached
+mean. On the full data (30 epochs) the teacher-forced φ MAE reached
 5.5° while the autoregressive φ MAE stayed at ~30° and the RMSD at ~1.3 Å from epoch 5 on.
 §9 describes the distributional heads that replace the point prediction.
 
@@ -184,30 +184,28 @@ which is why validation loss keeps falling while generation stays flat (§8). `-
 inputs (`model.perturb_prefix`: defined entries only, φ wrapped, θ clamped); `--init_from` fine-tunes an existing
 run with a fresh schedule. First test: round 6 (RUN_LOG 2026-10-13), three arms from r1009_smiles_vonmises raw.
 
-## 8. Sizing for the hardware (LUMI)
+## 8. Sizing
 
-**LUMI-G node:** 4 × AMD MI250X = 8 GCDs, each a separate 64 GB GPU to PyTorch; 64-core
-EPYC "Trento" of which 56 cores are usable; 480 GB usable RAM; Slingshot-11 (one NIC per
-MI250X). `standard-g` ≤ 48 h (full nodes), `small-g` ≤ 72 h, `dev-g` ≤ 3 h.
-**LUMI-C node:** 2 × 64-core EPYC, 224 GB usable.
+Measured on one node with 8 GPUs of 64 GB each (4 × AMD MI250X, which PyTorch sees as 8 devices), 56 usable CPU
+cores and 480 GB RAM; preprocessing on a 128-core CPU node with 224 GB.
 
-| Config | d_model / heads / enc+dec / FFN | Params | Memory per GCD, batch 64 (estimate) | Notes |
+| Config | d_model / heads / enc+dec / FFN | Params | Memory per GPU, batch 64 (estimate) | Notes |
 |---|---|---|---|---|
-| base (default) | 512 / 8 / 6+6 / 2048 | 45.5 M | ≈ 4–6 GB (bf16) | 8 GCDs × 64 = effective batch 512; ≈ 6.8 k steps/epoch for 3.5 M training molecules; 0.06 s/step. |
-| large | 768 / 12 / 8+8 / 3072 | 134.7 M | not measured | 0.10 s/step (1.6× base, job 22770972); `--lr 2e-4`. 25 epochs (`size_large_e25` at lr 2e-4 against `size_base_e25` at 3e-4, no prefix noise) not better than base: raw point / best-of-8 0.853 / 0.504 vs 0.841 / 0.478 Å (source split, RUN_LOG 2026-10-14, D-073); a clean pair is in `EXPERIMENTS.md`. |
+| base (default) | 512 / 8 / 6+6 / 2048 | 45.5 M | ≈ 4–6 GB (bf16) | 8 GPUs × 64 = effective batch 512; ≈ 6.8 k steps/epoch for 3.5 M training molecules; 0.06 s/step. |
+| large | 768 / 12 / 8+8 / 3072 | 134.7 M | not measured | 0.10 s/step (1.6× base); `--lr 2e-4`. 25 epochs (`size_large_e25` at lr 2e-4 against `size_base_e25` at 3e-4, no prefix noise) not better than base: raw point / best-of-8 0.853 / 0.504 vs 0.841 / 0.478 Å (source split, RUN_LOG 2026-10-14, D-073); a clean pair is in `EXPERIMENTS.md`. |
 | toy (laptop) | 128 / 8 / 3+3 / 256 | 1.2 M | < 1 GB | Sanity checks on the 2 k sample (the toy command keeps the default 8 heads). |
 
 Other sizes need no code: `train.sh` passes `EXTRA_ARGS` after its size flags and the last value wins, e.g.
 `RUN_NAME=large_smiles EXTRA_ARGS="--d_model 768 --n_heads 12 --n_encoder_layers 8 --n_decoder_layers 8
---d_feedforward 3072 --lr 2e-4 --rtheta_head gaussian --phi_head von_mises" sbatch train.sh`. Set `RUN_NAME` (the
+--d_feedforward 3072 --lr 2e-4 --rtheta_head gaussian --phi_head von_mises" bash train.sh`. Set `RUN_NAME` (the
 default is `base_*`) and compare against base at equal epochs with `evaluate.py compare` on the same molecules.
 Evidence against expecting much from size (an early experiment): over 150 epochs the base model's
 teacher-forced fit keeps improving (vM val loss −3.32 → −3.86, TF φ MAE 8.3° → 5.4°) while generation does not
 (gen RMSD 1.10 → 1.12 Å, AR φ MAE 33°), and train loss falls below val loss for the regression and binned heads.
 
-One node is enough for these model sizes; data-parallel scaling beyond 8 GCDs would only add
-RCCL traffic over Slingshot. Measure seconds/step in a `dev-g` smoke test before sizing the
-number of epochs per 48 h job (the scripts resume from `last_checkpoint.pt`).
+One node is enough for these model sizes; data-parallel scaling beyond 8 GPUs would only add
+communication between nodes. Measure seconds/step in a short test before choosing the number of
+epochs (the scripts resume from `last_checkpoint.pt`).
 
 Memory: every rank loads the ragged dataset into RAM (≈ 36 bytes per atom ≈ 4 GB for
 113 M atoms, plus tokenised strings ≈ 2 GB), so ≈ 50 GB for 8 ranks plus copy-on-write growth
@@ -215,12 +213,12 @@ in the loader workers — comfortably inside 480 GB. Use 5 workers per rank (7 c
 
 MI250X supports bf16 matrix instructions, so `--bf16` (default) applies unchanged; there is
 no TF32 mode on this hardware. `torch.compile` works on ROCm through Triton but the first
-compilation is slow; leave it off until a smoke test shows a worthwhile speed-up. Attention
+compilation is slow; leave it off until a short test shows a worthwhile speed-up. Attention
 sequences are short (≤ 192 tokens, ≤ 128 atoms), so the attention kernel choice is minor.
 
 Sequence lengths: `max_tokens 192` and `max_atoms 128` cover the whole dataset except
 a handful of molecules (max 122 atoms in mil1, 53 elsewhere).
-Inference memory (job 22770972, MI250X, `evaluate.py generate`, 1 000 test molecules × 32 samples, ≤ 78 atoms;
+Inference memory (MI250X, `evaluate.py generate`, 1 000 test molecules × 32 samples, ≤ 78 atoms;
 peak allocated / reserved GiB over checkpoint loading and generation; weights stay fp32, bf16 is autocast):
 
 | model | weights (fp32) | 32 rows fp32 | 32 rows bf16 | 256 rows fp32 | 256 rows bf16 | time, 256 rows bf16 |
@@ -234,7 +232,7 @@ over all placed atoms per step), so memory grows with rows × atoms². Checkpoin
 chosen weight set moves to the GPU: a checkpoint holds raw + EMA weights + Adam state (≈ 4× the weights: 728 MB
 base, 2.16 GB large). Checkpoints saved on ROCm load on CUDA or CPU; CPU inference is also practical at these sizes.
 
-Preprocessing on one 128-core LUMI-C node (127 workers, ≈ 250 molecules/s/core) takes on
+Preprocessing on one 128-core node (127 workers, ≈ 250 molecules/s/core) takes on
 the order of minutes per file for the RDKit work. Input rows are read as contiguous column
 slices: per-row h5py reads (~0.7 ms each for variable-length data) would otherwise make the
 single reading process ~20× slower than the workers. Memory stays below ~10 GB per file.
@@ -353,7 +351,7 @@ heavy-atom graph with exactly the 3D hydrogens, then a closed-shell neutral stru
 in bonded +/− pairs, `S(=O)` rather than `[S+][O-]`), otherwise the original bond orders with radicals; stereo
 from the coordinates. 353 398 rows got a closed-shell structure, 36 202 corrected hydrogens with a radical kept
 (odd electron count), 718 (0.018 %) could not be repaired and are dropped by preprocessing. Originals are kept in
-`smiles_original` etc. and a backup in `/scratch/[insert your project id]/hidra_backup/mol3d_20261007/`.
+`smiles_original` etc.
 
 Code fixes from the audit: the SMILES tokenizer accepts only `Cl`/`Br` as two-letter tokens outside brackets
 (`Sn`, `Sb`, `Pb` split S/P + aromatic n/b wrongly); the SELFIES constraints (`molecule_graph.SELFIES_CONSTRAINTS`)
@@ -386,7 +384,7 @@ powers carry information about paths through later atoms of the decoder sequence
 the string at inference, not target leakage. The bias tables are not weight-decayed (one scalar per layer, head and
 class or power, like an embedding).
 
-**Outcome (2026-10-12): off by default (user decision, `../lumi/PENDING_DECISIONS.md` 4d).** At equal epochs (r1009,
+**Outcome (2026-10-12): off by default (user decision).** At equal epochs (r1009,
 regression head, 150 epochs, one seed) both types improve teacher-forced validation consistently: val loss 2–4 %,
 r and θ MAE 4–8 % (SMILES regression / +adjacency / +hops: 0.2639 / 0.2571 / 0.2534; SELFIES 0.2594 / 0.2538 /
 0.2550), φ MAE unchanged. Generated geometries do not improve reliably: paired point-RMSD difference bias − none on

@@ -1,15 +1,15 @@
 #!/usr/bin/env python
-"""Convert ConfSolv (DFT conformers + COSMO-RS free energies in many solvents) into a HIDRA
+"""Convert ConfSolv (DFT conformers + COSMO-RS free energies in many solvents) into a HIDRA-GEN
 molecule file with solvent-dependent conformer weights.
 
 Input (https://zenodo.org/records/8292520, unpacked full_dataset.zip), as read by the ConfSolv
 code (github.com/PattanaikL/conf_solv, conf_solv/dataloaders/loader.py):
     coords pickle   pandas DataFrame: mol_id, conf_id, mol (ase.Atoms, Angstrom); conf_id is a string
-                    such as "conf00001" in the real data (verified on LUMI 2026-10-03), ints are accepted too
+                    such as "conf00001" in the real data (verified 2026-10-03), ints are accepted too
     energies pickle pandas DataFrame: mol_id, conf_id, solvent, <energy column> (default
                     "dG(solution)") in **kJ/mol**: ConfSolv's own evaluation code reads this column
                     unscaled and labels it "dG_true (kJ/mol)"; the spread within a molecule (median
-                    22 kJ/mol over ~200 conformers) confirms it (verified on LUMI 2026-10-03).
+                    22 kJ/mol over ~200 conformers) confirms it (verified 2026-10-03).
                     Converted to kcal/mol on load (`--energy_unit`). Solvent "scf" (gas phase) is
                     listed in ConfSolv's code but absent from full_dataset: the 42 media are solvents.
 
@@ -24,7 +24,7 @@ enters only through the weights. Ionic solvents are excluded unless --include_io
 
 Usage:
     python convert_confsolv.py --coords_pickle .../dft_coords.pkl.gz --energies_pickle .../free_energy.pkl.gz \
-        --output /scratch/<id>/hidra/external/confsolv.h5
+        --output converted/confsolv.h5
 """
 
 from __future__ import annotations

@@ -162,7 +162,7 @@ def slurm_to_torch_env(env: Dict[str, str]) -> Dict[str, str]:
     """Translate srun task variables into the torch.distributed env:// variables.
 
     torchrun sets RANK / WORLD_SIZE / LOCAL_RANK itself. When processes are started directly
-    by `srun` with one task per GPU (the launch style LUMI recommends), only SLURM_PROCID,
+    by `srun` with one task per GPU (common on SLURM clusters), only SLURM_PROCID,
     SLURM_STEP_NUM_TASKS and SLURM_LOCALID exist. SLURM_STEP_NUM_TASKS (set for srun job steps)
     is used rather than SLURM_NTASKS so that a single `python train.py` inside a multi-task
     allocation is not mistaken for a distributed run. MASTER_ADDR / MASTER_PORT must still be
@@ -184,7 +184,7 @@ def select_device_index(local_rank: int, n_visible: int) -> int:
     """GPU index for this process.
 
     If the launcher exposes a single GPU per process (ROCR_VISIBLE_DEVICES / CUDA_VISIBLE_DEVICES
-    set to the local task id, as in LUMI's job scripts), that GPU is index 0 whatever the local
+    set to the local task id), that GPU is index 0 whatever the local
     rank. If all GPUs of the node are visible (torchrun), use the local rank.
 
     Raises:

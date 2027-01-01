@@ -25,7 +25,7 @@ Batch layout (see `collate_batch`), B = batch, L = padded token length, N = padd
     source           (B,)      int64   1 + index into ModelConfig.condition_sources
 
 The hop matrices are computed per item from the string (parse + BFS, ~0.7 ms per molecule in the
-loader workers) until preprocessing stores them (lumi/PENDING_DECISIONS.md).
+loader workers) until preprocessing stores them.
 
 Conformer data (fine-tuning, DESIGN_finetuning.md): files converted by external_data/ carry `metadata/molecule_key`
 (rows of one molecule), `metadata/weights` (n, n_media) and attrs `media`, `source`; `RaggedInternalCoords` keeps them

@@ -7,9 +7,9 @@ the base and of the extended vocabulary, and the appended tokens with their coun
 
 Usage (v1 -> v2, the vocabularies of the encoder-decoder):
     python build_vocabularies.py --mode smiles --base ../mol3d_data/smiles_vocab.json \
-        --output ../mol3d_data/smiles_vocab_v2.json ../mol3d_data/mol3d_mil?.h5 $HIDRA_EXTERNAL/*.h5
+        --output ../mol3d_data/smiles_vocab_v2.json ../mol3d_data/mol3d_mil?.h5 converted/*.h5
     python build_vocabularies.py --mode selfies --base ../mol3d_data/selfies_vocab.json \
-        --output ../mol3d_data/selfies_vocab_v2.json ../mol3d_data/mol3d_mil?.h5 $HIDRA_EXTERNAL/*.h5
+        --output ../mol3d_data/selfies_vocab_v2.json ../mol3d_data/mol3d_mil?.h5 converted/*.h5
 """
 from __future__ import annotations
 

@@ -16,24 +16,25 @@ report's vocabulary check uses `smiles_vocab_v2.json`; `smiles_vocab_v2.json` / 
 | ConfSolv | DFT conformers, COSMO-RS free energies per solvent | gas-phase DFT | vacuum + ~40 non-ionic solvents | Zenodo 8292520, `full_dataset.zip` (11.4 GB) | CC BY 4.0 |
 | Hessian QM9 | each molecule re-optimised in 4 media | ωB97X/6-31G* + SMD | vacuum, water, thf, toluene | Figshare 26363959 | CC BY-NC-ND 4.0: research only, don't share converted copies |
 
-## Run on LUMI
+## Run
 
-From `external_data/`, after `bash ../lumi/setup.sh`:
+From `external_data/`, in the project's Python environment:
 
-| step | command | where / time |
+| step | command | needs |
 |---|---|---|
-| 1. sizes | `LIST=1 bash download.sh` | login node, seconds |
-| 2. download | `nohup bash download.sh > download.log 2>&1 &` | login node, hours; resumable, MD5-checked |
-| 3. convert + split + preprocess | `sbatch prepare.sh` | LUMI-C, 1 node, ≤ 12 h |
-| 4. check | `cat /scratch/[insert your project id]/hidra/external/*_report.json` and `.../splits_report.json` | |
+| 1. sizes | `LIST=1 bash download.sh` | internet, seconds |
+| 2. download | `nohup bash download.sh > download.log 2>&1 &` | internet, hours; resumable, MD5-checked |
+| 3. convert + split + preprocess | `bash prepare.sh` | CPU only; hours on 128 cores. ConfSolv needs about 890 GB RAM: run it alone on a large-memory machine |
+| 4. check | `cat converted/*_report.json` (includes `splits_report.json`) | |
 
-Subsets: `DATASETS="geom" bash download.sh`, `DATASETS="geom_drugs confsolv" sbatch prepare.sh`.
-SELFIES atom order: `MODE=selfies sbatch prepare.sh`.
+Subsets: `DATASETS="geom" bash download.sh`, `DATASETS="geom_drugs confsolv" bash prepare.sh`.
+SELFIES atom order: `MODE=selfies bash prepare.sh`.
+Other folders: `HIDRA_EXTERNAL_RAW` (downloads) and `HIDRA_EXTERNAL` (converted files).
 
 | location | content |
 |---|---|
-| `/scratch/<project>/hidra/external_raw/<dataset>/` | downloads (GEOM stays packed; ConfSolv pickles extracted; Hessian QM9 archives extracted) |
-| `/scratch/<project>/hidra/external/<name>.h5` | converted molecule files + `<name>_report.json` + `splits_report.json` |
+| `raw/<dataset>/` | downloads (GEOM stays packed; ConfSolv pickles extracted; Hessian QM9 archives extracted) |
+| `converted/<name>.h5` | converted molecule files + `<name>_report.json` + `splits_report.json` |
 | `../internal_coords_encoder_decoder/ic/external/<name>_<mode>_internal_coords.h5` | preprocessed training files (metadata included) |
 | `../mol3d_data/mol3d_mil<k>_split.h5` | split sidecars for the pretraining files |
 
@@ -90,8 +91,8 @@ Every row is keyed by its own string, and the keys of one molecule group (`metad
 linked with identical keys in all files into one component with one split (2026-10-16: 9 352 groups hold several
 strings, tautomers or bond orders perceived per geometry; keyed by their first row they let 438 identical strings
 cross splits between files, which the decoder's leak check refused when all eight files were loaded together).
-`DATASETS=none PREPROCESS=0 sbatch prepare.sh` reruns only the splits (`RESPLIT=1` to recompute them); `ic/external/*` copy `metadata/split` at
-preprocessing: re-preprocess them afterwards (`DATASETS=none SPLITS=0 MODES="smiles selfies" sbatch prepare.sh`) or
+`DATASETS=none PREPROCESS=0 bash prepare.sh` reruns only the splits (`RESPLIT=1` to recompute them); `ic/external/*` copy `metadata/split` at
+preprocessing: re-preprocess them afterwards (`DATASETS=none SPLITS=0 MODES="smiles selfies" bash prepare.sh`) or
 pass `SPLIT_ARGS="--preprocessed_files ../internal_coords_encoder_decoder/ic/external/*_internal_coords.h5"`, which
 copies the new splits via `source_index`. `--frozen_plain_files` keeps the existing mol3d sidecars (a pretraining run
 on them keeps its split) and fits the external splits to them.
@@ -106,7 +107,7 @@ gives `rows_changed` (0 for frozen files) and `new_molecules` per file (keys in 
 included). A scaffold that occurs only in the new file is never "large" (it has no count in the frozen files), so a big
 new group (e.g. one peptide-macrocycle scaffold) lands whole in one split. Frozen files with another split stamp (salt,
 fractions, limit), a partly assigned file, or an identical string with two frozen splits are refused (recompute with
-`RESPLIT=1`). Keep stray copies of converted files out of `$HIDRA_EXTERNAL`: every `*.h5` there is split.
+`RESPLIT=1`). Keep stray copies of converted files out of `converted/`: every `*.h5` there is split.
 
 ### Adding a source
 
@@ -114,7 +115,7 @@ fractions, limit), a partly assigned file, or an identical string with two froze
    `coords`, `metadata/molecule_key`, `weights`, `relative_energy_kcal`, `geometry_medium`, `attrs["level_of_theory"]`,
    `metadata/split` = -1), with drop counts per reason in `<name>_report.json`.
 2. Download entry in `fetch.py` `SOURCES` / `download.sh`, and a case in `prepare.sh` (`DATASETS`).
-3. `sbatch prepare.sh`: every `*.h5` in `$HIDRA_EXTERNAL` except `dimer_md.h5` is split (frozen) and preprocessed;
+3. `bash prepare.sh`: every `*.h5` in `converted/` except `dimer_md.h5` is split (frozen) and preprocessed;
    check `rows_changed` = 0 for the old files and `new_molecules` of the new one in `splits_report.json`.
 4. Training reads it only once it is listed in `train.sh EXTERNAL_SETS`; the RL pool only through `rl.py pool_file`.
 
@@ -123,8 +124,7 @@ fractions, limit), a partly assigned file, or an identical string with two froze
 The decoder reads the splits (`train.py --split scaffold`: `metadata/split` and the mol3d sidecars, 2026-10-13).
 Conformer sampling by weight, the medium/source conditioning and per-source metrics (phases 2–4 of
 `../internal_coords_encoder_decoder/DESIGN_finetuning.md`) exist since 2026-10-16. The split files were recomputed from the current strings
-on 2026-10-14 (the 2026-10-03 files predated the hydrogen repair and leaked 885 strings; backup in
-`/scratch/[insert your project id]/hidra_backup/splits_20261014/`).
+on 2026-10-14 (the 2026-10-03 files predated the hydrogen repair and leaked 885 strings).
 
 ## Verify on the first real run
 
@@ -134,8 +134,8 @@ on 2026-10-14 (the 2026-10-03 files predated the hydrogen repair and leaked 885 
 | ConfSolv tables: coords `mol_id, conf_id, mol`; energies `mol_id, conf_id, solvent, dG(solution)` in kcal/mol, gas = `scf` | converter fails with the actual column list; `energy_spread_within_molecule_kcal` in the report should be a few kcal/mol | `--energy_column`; a unit factor if the spread is ~4× (kJ) |
 | ConfSolv solutes are neutral | `bond_perception_failed` count in the report | `--charge`, or accept the loss |
 | Hessian QM9 folders named by medium, fields `label, atomic_numbers, positions` | converter raises with the real folder / column names | `find_medium_folders`, `COLUMNS` |
-| ConfSolv fits in a 224 GB node (~520 M energy rows) | job killed for memory | **wrong**: OOM twice on 224 GB; peak RSS 889 GB on `largemem` (job 22516515). Run ConfSolv alone on `largemem` (`-p largemem -c 64 --mem=1000G`) |
-| **Verified on LUMI 2026-10-03** | Dataverse/Zenodo/Figshare listings and MD5 as assumed; Hessian QM9 folders `vacuum, water, thf, toluene` with `label, atomic_numbers, positions` (converted: 160 831 rows); GEOM tar streams fine (≈ 280–360 mol/s, parent-bound); ConfSolv tables load in ~24 min (175 GB peak for the whole job); ConfSolv `conf_id` are **strings** (`conf00001`), now handled; ConfSolv energies are **kJ/mol** (`--energy_unit`, default kJ/mol; ConfSolv's evaluation code labels them so); `full_dataset` has **no gas-phase `scf` rows**: 42 solvent media, no vacuum weights, `relative_energy_kcal` NaN | `../lumi/RUN_LOG.md` |
+| ConfSolv fits in 224 GB of RAM (~520 M energy rows) | process killed for memory | **wrong**: peak 889 GB. Convert ConfSolv alone on a machine with about 1 TB |
+| **Verified on 2026-10-03** | Dataverse/Zenodo/Figshare listings and MD5 as assumed; Hessian QM9 folders `vacuum, water, thf, toluene` with `label, atomic_numbers, positions` (converted: 160 831 rows); GEOM tar streams fine (≈ 280–360 mol/s, parent-bound); ConfSolv tables load in ~24 min (175 GB peak for the whole job); ConfSolv `conf_id` are **strings** (`conf00001`), now handled; ConfSolv energies are **kJ/mol** (`--energy_unit`, default kJ/mol; ConfSolv's evaluation code labels them so); `full_dataset` has **no gas-phase `scf` rows**: 42 solvent media, no vacuum weights, `relative_energy_kcal` NaN | |
 
 ## Files
 
@@ -144,11 +144,11 @@ on 2026-10-14 (the 2026-10-03 files predated the hydrogen repair and leaked 885 
 | `common.py` | strings from 3D, bonds from xyz, Boltzmann weights, conformer selection, scaffold splits, writer, reports |
 | `convert_geom.py` · `convert_confsolv.py` · `convert_hessian_qm9.py` | one converter per source (docstrings describe input layout and steps) |
 | `make_splits.py` | scaffold splits across all files |
-| `fetch.py` · `download.sh` | repository APIs, resumable MD5-checked downloads · login-node wrapper |
-| `prepare.sh` | LUMI-C job: convert → split → preprocess |
+| `fetch.py` · `download.sh` | repository APIs, resumable MD5-checked downloads · shell wrapper |
+| `prepare.sh` | shell script: convert → split → preprocess |
 | `reencode_selfies.py` | isomeric SELFIES for every molecule file (2026-10-04; `selfies_nostereo` keeps the old column) |
 | `build_vocabularies.py` | append-only vocabulary extension covering given files (v1 → v2: `smiles_vocab_v2.json`, `selfies_vocab_v2.json`) |
-| `repair_hydrogens.py` | 2026-10-07 mol3d string repair: strings describe exactly the 3D atoms (lost SDF charges had added hydrogens and radicals; `../internal_coords_encoder_decoder/DESIGN.md` §10). Applied to `mol3d_mil1..4.h5` in job 22593159; originals in `smiles_original` etc., backup in `/scratch/[insert your project id]/hidra_backup/mol3d_20261007/`. Not applied to the external files: their strings are consistent (64 GEOM conformers lack two H and are dropped by preprocess) |
+| `repair_hydrogens.py` | 2026-10-07 mol3d string repair: strings describe exactly the 3D atoms (lost SDF charges had added hydrogens and radicals; `../internal_coords_encoder_decoder/DESIGN.md` §10). Applied to `mol3d_mil1..4.h5`; originals in `smiles_original` etc. Not applied to the external files: their strings are consistent (64 GEOM conformers lack two H and are dropped by preprocess) |
 
 ## Sources
 
