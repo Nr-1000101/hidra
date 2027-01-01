@@ -2,14 +2,13 @@
 
 HIDRA-GEN (High-fidelity Inference of Descriptors, Rotamers and Atomic GEometries from Notation), previously HIDRA,
 is a set of transformers that read a molecule as a SMILES or SELFIES string and predict its DFT geometry. They were trained on 3.9 million B3LYP/6-31G\*
-structures from a curated fork of the Molecule3D dataset. The exact training data, with a README of what changed since the first
-published version, are in [hidra_data](https://drive.google.com/drive/folders/100Fku7WZTbbAmohWcq4ajOj_ZVA54HlF) on Google Drive. The scripts that built the dataset and information
-about it are in [dataset](https://github.com/Nr-1000101/hidra/tree/main/dataset).
+structures from curated mol3d, a cleaned fork of the Molecule3D dataset. The training data are on [Zenodo](https://doi.org/10.5281/zenodo.25868885); what every
+column means and the scripts that built the dataset are in [dataset](dataset/).
 
 | component | what it does | documentation | weights |
 |---|---|---|---|
-| [`internal_coords_encoder_decoder/`](internal_coords_encoder_decoder/) | SMILES → all-atom 3D structure, placed atom by atom as a Z-matrix. Single structures, conformer samples, and checked starting geometries for DFT optimisations. | [README](internal_coords_encoder_decoder/README.md) | [hidra_models](https://drive.google.com/drive/folders/1k9opUXLRtr77vC5sCzTc2nyGYyFqqsZ6) |
-| [`feature_encoder/`](feature_encoder/) | SMILES / SELFIES → properties of the DFT geometry: dimensionality, ring count, chirality, symmetry planes, point group, ring planarity, angles between ring planes | [README](feature_encoder/README.md) | [mol3D_models](https://drive.google.com/drive/folders/1_sJkcARRjbuQdkclC0zKPkyn-_S9gcQW) |
+| [`internal_coords_encoder_decoder/`](internal_coords_encoder_decoder/) | SMILES → all-atom 3D structure, placed atom by atom as a Z-matrix. Single structures, conformer samples, and checked starting geometries for DFT optimisations. | [README](internal_coords_encoder_decoder/README.md) | [Zenodo 25868748](https://doi.org/10.5281/zenodo.25868748) |
+| [`feature_encoder/`](feature_encoder/) | SMILES / SELFIES → properties of the DFT geometry: dimensionality, ring count, chirality, symmetry planes, point group, ring planarity, angles between ring planes | [README](feature_encoder/README.md) | [Zenodo 25868430](https://doi.org/10.5281/zenodo.25868430) |
 
 Models (renamed in January 2027; copies downloaded earlier have the former names):
 
@@ -31,13 +30,15 @@ python -m venv hidra-env && source hidra-env/bin/activate                       
 pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0      # or the CUDA build for an NVIDIA GPU
 pip install -r internal_coords_encoder_decoder/requirements-tested.txt          # covers the feature encoder too
 
-# 3D structure (hidragen_ground_state_rl weights: the hidra_model folder from Google Drive, next to this repository)
+# 3D structure (weights from Zenodo, 190 MB)
+curl -L -o hidragen_ground_state_rl.pt "https://zenodo.org/records/25868748/files/hidragen_ground_state_rl.pt?download=1"
 cd internal_coords_encoder_decoder
-python inference.py --checkpoint ../../hidra_model/hidragen_ground_state_rl.pt --vocab_file ../mol3d_data/smiles_vocab_v2.json \
+python inference.py --checkpoint ../hidragen_ground_state_rl.pt --vocab_file ../mol3d_data/smiles_vocab_v2.json \
     --strings "CC(=O)Nc1ccc(O)cc1" --start --kv_cache --output_dir out --format xyz
 cd ..
 
-# geometry properties (feature encoder weights from Google Drive)
+# geometry properties (weights from Zenodo, 103 MB)
+curl -L -o hidragen_all7props_smiles_8blocks.pt "https://zenodo.org/records/25868430/files/hidragen_all7props_smiles_8blocks.pt?download=1"
 python feature_encoder/predict_properties.py --model hidragen_all7props_smiles_8blocks.pt --smiles "CC(=O)Nc1ccc(O)cc1"
 ```
 
@@ -58,9 +59,13 @@ python feature_encoder/predict_properties.py --model hidragen_all7props_smiles_8
 Paper: [authors], [journal] [volume], [pages] ([year]), doi:[DOI]
 Open-access version: [preprint link] -->
 
+Released on Zenodo (Rokas Garbacauskas, 2027):
+- 3D generator (encoder-decoder) weights: [doi:10.5281/zenodo.25868748](https://doi.org/10.5281/zenodo.25868748)
+- Feature encoder weights: [doi:10.5281/zenodo.25868430](https://doi.org/10.5281/zenodo.25868430)
+- Curated mol3d dataset: [doi:10.5281/zenodo.25868885](https://doi.org/10.5281/zenodo.25868885)
+
 Data: Molecule3D (Xu et al., arXiv:2110.01717) and PubChemQC (Nakata & Shimazaki, J. Chem. Inf. Model. 57, 1300 (2017)); for
-hidragen_ground_state_rl's RL fine-tune also GEOM, ConfSolv and Hessian QM9 (SMILES only; licences and research-use note in the
-`hidra_model` model card).
+hidragen_ground_state_rl's RL fine-tune also GEOM, ConfSolv and Hessian QM9 (SMILES only).
 
 ## Acknowledgements
 
